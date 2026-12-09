@@ -1,1 +1,12 @@
+# Customer SOW (not committed)
 Copy of (no-finance, draft 17.11) Exhibit_SOW_Fix Price _US_Domono.docx.txt
+
+# Python
+backend/.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+
+# Build outputs
+/build/
+/dist/

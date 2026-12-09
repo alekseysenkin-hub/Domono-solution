@@ -2,9 +2,30 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-## Repository state
+## Source of truth
 
-There is no code yet: no commits, build system, tests or linters. The only source of truth is the Statement of Work in `Copy of (no-finance, draft 17.11) Exhibit_SOW_Fix Price _US_Domono.docx.txt`. Read it before making scope or architecture decisions. When the code is scaffolded, add build, lint, test and packaging commands here.
+Scope comes from the Statement of Work in `Copy of (no-finance, draft 17.11) Exhibit_SOW_Fix Price _US_Domono.docx.txt`. Read it before making scope or architecture decisions. The implementation plan, with its milestones, is in `/home/user/.claude/plans/create-a-plan-for-woolly-scott.md`.
+
+## Commands
+
+Backend (`backend/`, Python 3.12, managed with uv):
+- `uv sync` installs dependencies into `backend/.venv`. The Electron dev build runs that venv's Python.
+- `uv run pytest`: tests marked `live` (real OpenAI calls) are skipped by default; run them with `uv run pytest -m live`.
+- `uv run pytest tests/test_health.py::test_health_is_public` runs a single test.
+- `uv run ruff check .` lints and `uv run ruff format .` formats.
+
+Frontend (`frontend/`, electron-vite + React + TS):
+- `npm install`
+- `npm run dev` starts Electron with HMR. It also spawns the backend, so run `uv sync` in `backend/` first.
+- `npm run typecheck` and `npm run lint`
+
+## How Electron and the backend connect
+
+- `frontend/src/main/backend.ts` picks a free port and generates a random token. It spawns `python -m app.main --port N --watch-parent`, passing the token in `DOMONO_AUTH_TOKEN`, then polls `/health` until it responds.
+- The renderer gets `{url, token}` over IPC (`backend:info`) and sends the token as `X-Auth-Token` on every request (`frontend/src/renderer/src/api.ts`). Every route except `/health` requires it.
+- `--watch-parent` makes the backend exit when its stdin pipe from Electron closes. That prevents an orphaned backend if Electron crashes or is killed; don't change the spawn to `stdio: 'ignore'`.
+- The renderer is cross-origin to the backend (the Vite dev server, or `file://`, which sends `Origin: null`). CORS in `backend/app/main.py` allows exactly those two origins. The CSP in `frontend/src/renderer/index.html` allows `connect-src http://127.0.0.1:*`.
+- The window runs with `sandbox: true` and `contextIsolation: true`, so the preload can use only `contextBridge` and `ipcRenderer`.
 
 ## What is being built
 
@@ -21,7 +42,11 @@ A **prototype** Windows desktop app for DOMONO's body-worn camera. It turns the 
   - the API the frontend calls
 - **AI provider:** OpenAI API is the current target, used for both STT and the LLM. **Transcription and report generation must sit behind internal interfaces**, so that another cloud platform or a locally hosted model can replace them without changes to the rest of the app. Do not let provider SDK calls leak outside those adapters.
 - **Storage:** recordings, transcripts and reports are kept in local OS file storage. There is no database or server-side storage.
-- **Packaging:** an unsigned Windows 11 x64 installer. Other operating systems are out of scope.
+- **Packaging:** an unsigned Windows 11 x64 installer. Other operating systems are out of scope. The installer is built **on Linux**:
+  - electron-builder produces the NSIS installer and uses Wine only for rcedit.
+  - The backend is **not** frozen with PyInstaller, which can't cross-compile. It ships with the Windows embeddable Python plus `win_amd64` wheels fetched by `pip download --platform win_amd64`.
+  - `ffmpeg.exe` is bundled.
+  - When packaged, Electron runs `resources/python/python.exe` with working directory `resources/backend`.
 
 ### Workflow the code must support
 
