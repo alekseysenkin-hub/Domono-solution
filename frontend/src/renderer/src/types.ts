@@ -1,4 +1,5 @@
-export type Status = 'importing' | 'imported' | 'failed'
+export type Status =
+  'importing' | 'imported' | 'extracting' | 'transcribing' | 'transcribed' | 'failed'
 
 export interface Recording {
   id: string
@@ -13,4 +14,33 @@ export interface Recording {
   error: string | null
 }
 
-export const ACTIVE: Status[] = ['importing']
+/** A job is running. Keep in sync with ACTIVE_STATUSES in backend/app/storage.py. */
+export const ACTIVE: Status[] = ['importing', 'extracting', 'transcribing']
+
+export const STATUS_LABEL: Record<Status, string> = {
+  importing: 'Importing',
+  imported: 'Imported',
+  extracting: 'Extracting audio',
+  transcribing: 'Transcribing',
+  transcribed: 'Transcribed',
+  failed: 'Failed'
+}
+
+export interface Segment {
+  start: number
+  end: number
+  text: string
+}
+
+export interface Transcript {
+  language: string
+  duration_s: number
+  provider: string
+  created_at: string
+  segments: Segment[]
+}
+
+export interface BackendSettings {
+  provider: string
+  has_api_key: boolean
+}

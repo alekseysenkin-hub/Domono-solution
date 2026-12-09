@@ -32,6 +32,9 @@ h2 {
 }
 
 .app__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   padding: 12px 24px;
   background: var(--surface);
   border-bottom: 1px solid var(--border);
@@ -130,7 +133,8 @@ h2 {
   background: #eceef0;
 }
 
-.badge--imported {
+.badge--imported,
+.badge--transcribed {
   background: #e3f3e6;
   color: var(--ok);
 }
@@ -144,4 +148,124 @@ h2 {
   display: block;
   width: 140px;
   margin-top: 4px;
+}
+
+.btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.actions {
+  white-space: nowrap;
+}
+
+.actions .btn + .btn {
+  margin-left: 12px;
+}
+
+.banner {
+  padding: 8px 24px;
+  border-bottom: 1px solid var(--border);
+}
+
+.banner--warn,
+.alert--warn {
+  background: #fff6e0;
+  border-color: #f0d9a0;
+}
+
+.alert--warn {
+  border: 1px solid #f0d9a0;
+  margin: 0 0 16px;
+}
+
+.panel {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 16px;
+}
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin-bottom: 16px;
+}
+
+.toolbar__title {
+  margin: 0;
+}
+
+.transcript {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.transcript__row {
+  display: flex;
+  gap: 16px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--border);
+  line-height: 1.5;
+}
+
+.transcript__row:last-child {
+  border-bottom: none;
+}
+
+.transcript__time {
+  flex: 0 0 64px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgb(0 0 0 / 35%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.modal {
+  background: var(--surface);
+  border-radius: 8px;
+  padding: 24px;
+  width: 520px;
+  max-width: calc(100vw - 48px);
+  box-shadow: 0 10px 30px rgb(0 0 0 / 20%);
+}
+
+.modal h2 {
+  margin-top: 0;
+}
+
+.modal h3 {
+  font-size: 14px;
+  margin: 16px 0 4px;
+}
+
+.modal__footer {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 24px;
+}
+
+.form-row {
+  display: flex;
+  gap: 8px;
+}
+
+.input {
+  flex: 1;
+  font: inherit;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
 }

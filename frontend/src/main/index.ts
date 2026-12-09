@@ -3,6 +3,7 @@ import { join } from 'path'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import icon from '../../resources/icon.png?asset'
 import { startBackend, stopBackend, type BackendInfo } from './backend'
+import { apiKeyStatus, pushApiKey, setApiKey } from './apiKey'
 
 let backend: BackendInfo | null = null
 
@@ -50,6 +51,7 @@ app.whenReady().then(async () => {
 
   try {
     backend = await startBackend()
+    await pushApiKey(backend)
   } catch (err) {
     dialog.showErrorBox('Backend failed to start', String(err))
     app.quit()
@@ -57,6 +59,10 @@ app.whenReady().then(async () => {
   }
 
   ipcMain.handle('backend:info', () => backend)
+  ipcMain.handle('apiKey:status', () => apiKeyStatus())
+  ipcMain.handle('apiKey:set', (_e, key: unknown) =>
+    setApiKey(backend!, typeof key === 'string' ? key : null)
+  )
 
   ipcMain.handle('dialog:openVideos', async (event) => {
     const win = BrowserWindow.fromWebContents(event.sender)

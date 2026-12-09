@@ -1,15 +1,13 @@
 import { useCallback, useEffect, useState } from 'react'
-import { deleteRecording, importRecording, listRecordings } from '../api'
+import { deleteRecording, importRecording, listRecordings, processRecording } from '../api'
 import { formatBytes, formatDate, formatDuration } from '../format'
-import { ACTIVE, type Recording } from '../types'
+import { ACTIVE, STATUS_LABEL, type Recording } from '../types'
 
-const STATUS_LABEL: Record<Recording['status'], string> = {
-  importing: 'Importing',
-  imported: 'Imported',
-  failed: 'Failed'
+interface Props {
+  onOpen: (id: string) => void
 }
 
-export default function Recordings(): React.JSX.Element {
+export default function Recordings({ onOpen }: Props): React.JSX.Element {
   const [recordings, setRecordings] = useState<Recording[]>([])
   const [errors, setErrors] = useState<string[]>([])
   const [dragOver, setDragOver] = useState(false)
@@ -70,6 +68,15 @@ export default function Recordings(): React.JSX.Element {
     refresh()
   }
 
+  const onRetry = async (rec: Recording): Promise<void> => {
+    try {
+      await processRecording(rec.id)
+    } catch (e) {
+      setErrors([`Retry failed: ${(e as Error).message}`])
+    }
+    refresh()
+  }
+
   return (
     <section>
       <div
@@ -120,7 +127,15 @@ export default function Recordings(): React.JSX.Element {
           <tbody>
             {recordings.map((rec) => (
               <tr key={rec.id}>
-                <td title={rec.source_path}>{rec.original_name}</td>
+                <td title={rec.source_path}>
+                  {rec.status === 'transcribed' ? (
+                    <button className="btn btn--link" onClick={() => onOpen(rec.id)}>
+                      {rec.original_name}
+                    </button>
+                  ) : (
+                    rec.original_name
+                  )}
+                </td>
                 <td>{formatDuration(rec.duration_s)}</td>
                 <td>{formatBytes(rec.size_bytes)}</td>
                 <td>{formatDate(rec.imported_at)}</td>
@@ -131,7 +146,17 @@ export default function Recordings(): React.JSX.Element {
                   )}
                   {rec.error && <div className="error-text">{rec.error}</div>}
                 </td>
-                <td>
+                <td className="actions">
+                  {rec.status === 'transcribed' && (
+                    <button className="btn btn--link" onClick={() => onOpen(rec.id)}>
+                      Open
+                    </button>
+                  )}
+                  {rec.status === 'failed' && (
+                    <button className="btn btn--link" onClick={() => onRetry(rec)}>
+                      Retry
+                    </button>
+                  )}
                   <button className="btn btn--link" onClick={() => onDelete(rec)}>
                     Delete
                   </button>
