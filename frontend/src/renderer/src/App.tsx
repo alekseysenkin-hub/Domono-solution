@@ -1,20 +1,15 @@
-import { useEffect, useState } from 'react'
-import { apiFetch } from './api'
+import Recordings from './screens/Recordings'
 
 function App(): React.JSX.Element {
-  const [status, setStatus] = useState('connecting…')
-
-  useEffect(() => {
-    apiFetch<{ status: string }>('/health')
-      .then((r) => setStatus(r.status))
-      .catch((e) => setStatus(`error: ${e}`))
-  }, [])
-
   return (
-    <main className="app">
-      <h1>DOMONO Incident Reports</h1>
-      <p>Backend: {status}</p>
-    </main>
+    <div className="app">
+      <header className="app__header">
+        <h1>DOMONO Incident Reports</h1>
+      </header>
+      <main className="app__main">
+        <Recordings />
+      </main>
+    </div>
   )
 }
 

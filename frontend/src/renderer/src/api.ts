@@ -1,6 +1,8 @@
+import type { Recording } from './types'
+
 let backend: Promise<{ url: string; token: string }> | null = null
 
-/** Fetch a backend path with the session auth token. */
+/** Fetch a backend path with the session auth token. Throws with the backend's error detail. */
 export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
   backend ??= window.api.getBackend()
   const { url, token } = await backend
@@ -8,6 +10,22 @@ export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise
     ...init,
     headers: { 'Content-Type': 'application/json', 'X-Auth-Token': token, ...init.headers }
   })
-  if (!res.ok) throw new Error(`${res.status} ${await res.text()}`)
-  return (await res.json()) as T
+  if (!res.ok) {
+    let detail = `${res.status} ${res.statusText}`
+    try {
+      detail = (await res.json()).detail ?? detail
+    } catch {
+      // non-JSON error body
+    }
+    throw new Error(detail)
+  }
+  return (res.status === 204 ? undefined : await res.json()) as T
 }
+
+export const listRecordings = (): Promise<Recording[]> => apiFetch('/recordings')
+
+export const importRecording = (path: string): Promise<Recording> =>
+  apiFetch('/recordings', { method: 'POST', body: JSON.stringify({ path }) })
+
+export const deleteRecording = (id: string): Promise<void> =>
+  apiFetch(`/recordings/${id}`, { method: 'DELETE' })
