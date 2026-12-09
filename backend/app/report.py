@@ -4,10 +4,11 @@ Provider-agnostic: works with any ReportGenerator from app.ai.
 """
 
 import asyncio
+import re
 from collections.abc import Callable
 from datetime import UTC, datetime
 
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 
 from .ai.interfaces import (
     KeyEvent,
@@ -32,6 +33,31 @@ class Report(BaseModel):
     generated_by: str
     created_at: str
     updated_at: str | None = None  # set when the user saves edits
+
+
+TIME_RE = re.compile(r"^(\d+:)?[0-5]?\d:[0-5]\d$")
+
+
+class ReportEdit(BaseModel):
+    """The user-editable part of a report (PUT /recordings/{id}/report)."""
+
+    incident_summary: str
+    key_events: list[KeyEvent]
+    participants: list[Participant]
+    transcript_text: str
+
+    @field_validator("key_events")
+    @classmethod
+    def _times_look_like_timestamps(cls, events: list[KeyEvent]) -> list[KeyEvent]:
+        for e in events:
+            if not TIME_RE.match(e.time.strip()):
+                raise ValueError(f'"{e.time}" is not a time like 0:01:23 or 1:23')
+        return [KeyEvent(time=e.time.strip(), description=e.description) for e in events]
+
+
+def apply_edit(report: Report, edit: ReportEdit) -> Report:
+    now = datetime.now(UTC).isoformat(timespec="seconds")
+    return report.model_copy(update={**dict(edit), "updated_at": now})
 
 
 def format_time(seconds: float) -> str:

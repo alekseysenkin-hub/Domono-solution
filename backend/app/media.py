@@ -81,23 +81,23 @@ def extract_audio(
     # stderr goes to a file: with only stdout drained, a chatty stderr pipe could block ffmpeg.
     err_path = out_dir / "ffmpeg.log"
     with open(err_path, "w+", encoding="utf-8", errors="replace") as err:
-        proc = subprocess.Popen(
+        with subprocess.Popen(
             cmd,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=err,
             text=True,
             creationflags=_NO_WINDOW,
-        )
-        assert proc.stdout is not None
-        for line in proc.stdout:
-            key, _, value = line.strip().partition("=")
-            if key == "out_time_us" and value.isdigit() and total_s > 0:
-                if not on_progress(min(int(value) / 1e6 / total_s, 1.0)):
-                    proc.kill()
-                    proc.wait()
-                    return None
-        if proc.wait() != 0:
+        ) as proc:  # closes the stdout pipe on exit
+            assert proc.stdout is not None
+            for line in proc.stdout:
+                key, _, value = line.strip().partition("=")
+                if key == "out_time_us" and value.isdigit() and total_s > 0:
+                    if not on_progress(min(int(value) / 1e6 / total_s, 1.0)):
+                        proc.kill()
+                        proc.wait()
+                        return None
+        if proc.returncode != 0:
             err.seek(0)
             detail = err.read().strip().splitlines()[-1:] or ["ffmpeg failed"]
             raise MediaError(f"Audio extraction failed: {detail[0]}")

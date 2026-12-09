@@ -7,8 +7,8 @@ from pydantic import BaseModel
 from .config import Settings
 from .importer import ImportError_, run_import, validate_source
 from .pipeline import TRANSCRIPT_FILE, Pipeline
-from .report import REPORT_FILE
-from .storage import ACTIVE_STATUSES, RecordingMeta, Status, Store
+from .report import REPORT_FILE, Report, ReportEdit, apply_edit
+from .storage import ACTIVE_STATUSES, RecordingMeta, Status, Store, write_json_atomic
 
 router = APIRouter()
 
@@ -118,6 +118,18 @@ def get_report(rec_id: str, request: Request) -> FileResponse:
     if not path.is_file():
         raise HTTPException(status_code=404, detail="No report yet")
     return FileResponse(path, media_type="application/json")
+
+
+@router.put("/recordings/{rec_id}/report")
+def save_report(rec_id: str, edit: ReportEdit, request: Request) -> Report:
+    """Save the user's edits. Generation metadata is kept; updated_at is set."""
+    meta = _get(request, rec_id)
+    path = _store(request).dir(rec_id) / REPORT_FILE
+    if meta.status != Status.READY or not path.is_file():
+        raise HTTPException(status_code=409, detail="This recording has no report to edit yet.")
+    report = apply_edit(Report.model_validate_json(path.read_text(encoding="utf-8")), edit)
+    write_json_atomic(path, report.model_dump_json(indent=2))
+    return report
 
 
 @router.delete("/recordings/{rec_id}", status_code=204)

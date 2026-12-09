@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { getRecording, getReport, getTranscript } from '../api'
-import ReportView from '../components/ReportView'
+import ReportEditor from '../components/ReportEditor'
 import TranscriptView from '../components/TranscriptView'
 import { formatDuration } from '../format'
 import { ACTIVE, STATUS_LABEL, type Recording, type Report, type Transcript } from '../types'
@@ -18,6 +18,11 @@ export default function RecordingScreen({ id, onBack }: Props): React.JSX.Elemen
   const [report, setReport] = useState<Report | null>(null)
   const [tab, setTab] = useState<Tab | null>(null) // null: pick by what's available
   const [error, setError] = useState<string | null>(null)
+  const [dirty, setDirty] = useState(false)
+
+  const back = (): void => {
+    if (!dirty || confirm('Discard the unsaved changes to this report?')) onBack()
+  }
 
   useEffect(() => {
     // Follow the recording while it is processing; load each result once it exists.
@@ -59,7 +64,7 @@ export default function RecordingScreen({ id, onBack }: Props): React.JSX.Elemen
   return (
     <section>
       <div className="toolbar">
-        <button className="btn" onClick={onBack}>
+        <button className="btn" onClick={back}>
           ← Recordings
         </button>
         <h2 className="toolbar__title">{rec?.original_name ?? 'Recording'}</h2>
@@ -82,14 +87,21 @@ export default function RecordingScreen({ id, onBack }: Props): React.JSX.Elemen
         ))}
       </div>
 
-      {activeTab === 'report' &&
-        (report ? <ReportView report={report} /> : rec && <StatusPanel rec={rec} what="report" />)}
-      {activeTab === 'transcript' &&
-        (transcript ? (
+      {/* Both stay mounted so switching tabs keeps unsaved edits. */}
+      <div hidden={activeTab !== 'report'}>
+        {report ? (
+          <ReportEditor rec={rec!} report={report} onDirtyChange={setDirty} />
+        ) : (
+          rec && <StatusPanel rec={rec} what="report" />
+        )}
+      </div>
+      <div hidden={activeTab !== 'transcript'}>
+        {transcript ? (
           <TranscriptView transcript={transcript} />
         ) : (
           rec && <StatusPanel rec={rec} what="transcript" />
-        ))}
+        )}
+      </div>
     </section>
   )
 }

@@ -24,3 +24,4 @@ testpaths = ["tests"]
 pythonpath = ["."]
 markers = ["live: calls the real OpenAI API (needs OPENAI_API_KEY)"]
 addopts = "-m 'not live'"
+filterwarnings = ["error"]

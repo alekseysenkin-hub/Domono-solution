@@ -1,4 +1,4 @@
-import type { BackendSettings, Recording, Report, Transcript } from './types'
+import type { BackendSettings, Recording, Report, ReportEdit, Transcript } from './types'
 
 let backend: Promise<{ url: string; token: string }> | null = null
 
@@ -13,7 +13,11 @@ export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise
   if (!res.ok) {
     let detail = `${res.status} ${res.statusText}`
     try {
-      detail = (await res.json()).detail ?? detail
+      const body = await res.json()
+      // FastAPI validation errors (422) are a list of {loc, msg}.
+      detail = Array.isArray(body.detail)
+        ? body.detail.map((d: { msg: string }) => d.msg.replace(/^Value error, /, '')).join('; ')
+        : (body.detail ?? detail)
     } catch {
       // non-JSON error body
     }
@@ -40,4 +44,15 @@ export const getTranscript = (id: string): Promise<Transcript> =>
 
 export const getReport = (id: string): Promise<Report> => apiFetch(`/recordings/${id}/report`)
 
+export const saveReport = (id: string, edit: ReportEdit): Promise<Report> =>
+  apiFetch(`/recordings/${id}/report`, { method: 'PUT', body: JSON.stringify(edit) })
+
 export const getSettings = (): Promise<BackendSettings> => apiFetch('/settings')
+
+/** Message of an error from fetch or IPC, without Electron's "Error invoking remote method" prefix. */
+export function errorMessage(e: unknown): string {
+  return String((e as Error)?.message ?? e).replace(
+    /^Error invoking remote method '[^']+': (Error: )?/,
+    ''
+  )
+}

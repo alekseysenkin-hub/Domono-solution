@@ -10,7 +10,7 @@ Scope comes from the Statement of Work in `Copy of (no-finance, draft 17.11) Exh
 
 Backend (`backend/`, Python 3.12, managed with uv):
 - `uv sync` installs dependencies into `backend/.venv`. The Electron dev build runs that venv's Python.
-- `uv run pytest`: tests marked `live` (real OpenAI calls) are skipped by default; run them with `uv run pytest -m live`.
+- `uv run pytest`: tests marked `live` (real OpenAI calls) are skipped by default; run them with `uv run pytest -m live`. Warnings are errors (`filterwarnings`), so an unclosed file or a pydantic serializer warning fails the suite.
 - `uv run pytest tests/test_health.py::test_health_is_public` runs a single test.
 - `uv run ruff check .` lints and `uv run ruff format .` formats.
 
@@ -87,6 +87,19 @@ A **prototype** Windows desktop app for DOMONO's body-worn camera. It turns the 
   - It is encrypted with Electron `safeStorage` and stored at `userData/openai-key.bin`.
   - The main process pushes it to the backend at startup and on every change (`PUT /settings/api-key`). The backend keeps it in memory only.
   - The renderer can set or remove the key, but it can never read it back. It only sees `hasKey` and the last 4 characters.
+
+### Report editing and PDF
+
+- `PUT /recordings/{id}/report` takes a `ReportEdit` (all four sections) and is allowed only when the recording is `ready`.
+  - It keeps `generated_by` and `created_at`, and sets `updated_at`.
+  - Event times must match `TIME_RE` in `report.py`. The renderer's `types.ts` copies that rule, so keep the two in step.
+  - `transcript.json` is never changed by edits. Corrections to the transcript live only in the report's `transcript_text`.
+- The PDF is built by the Electron main process (`frontend/src/main/pdf.ts`):
+  - The renderer sends the saved report (if the user has unsaved edits, Export saves them first).
+  - The main process shows the save dialog, escapes every value into an HTML template, and loads it from a temp file into a hidden window that is sandboxed with JavaScript disabled.
+  - It calls `printToPDF` (US Letter, page-number footer), then deletes the temp file.
+  - The renderer can open only the most recent export (`pdf:openLast`), never an arbitrary path.
+- To drive the dev app in tests, run `npx electron-vite dev --inspect <port> -- --remote-debugging-port=<port>`. The renderer is reachable over CDP, and the main process over the Node inspector (`process.mainModule.require('electron')`, for example to stub `dialog.showSaveDialog`).
 
 ### Workflow the code must support
 

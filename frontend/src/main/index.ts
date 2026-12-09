@@ -4,6 +4,7 @@ import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import icon from '../../resources/icon.png?asset'
 import { startBackend, stopBackend, type BackendInfo } from './backend'
 import { apiKeyStatus, pushApiKey, setApiKey } from './apiKey'
+import { exportPdf, openLastExport, type PdfRequest } from './pdf'
 
 let backend: BackendInfo | null = null
 
@@ -63,6 +64,11 @@ app.whenReady().then(async () => {
   ipcMain.handle('apiKey:set', (_e, key: unknown) =>
     setApiKey(backend!, typeof key === 'string' ? key : null)
   )
+
+  ipcMain.handle('pdf:export', (event, req: PdfRequest) =>
+    exportPdf(BrowserWindow.fromWebContents(event.sender), req)
+  )
+  ipcMain.handle('pdf:openLast', () => openLastExport())
 
   ipcMain.handle('dialog:openVideos', async (event) => {
     const win = BrowserWindow.fromWebContents(event.sender)

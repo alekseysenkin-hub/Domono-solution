@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type { ApiKeyStatus } from '../main/apiKey'
+import type { PdfRequest } from '../main/pdf'
 
 const api = {
   getBackend: (): Promise<{ url: string; token: string }> => ipcRenderer.invoke('backend:info'),
@@ -8,7 +9,10 @@ const api = {
   pathForFile: (file: File): string => webUtils.getPathForFile(file),
   apiKeyStatus: (): Promise<ApiKeyStatus> => ipcRenderer.invoke('apiKey:status'),
   /** Store the OpenAI key encrypted (null removes it). It cannot be read back. */
-  setApiKey: (key: string | null): Promise<ApiKeyStatus> => ipcRenderer.invoke('apiKey:set', key)
+  setApiKey: (key: string | null): Promise<ApiKeyStatus> => ipcRenderer.invoke('apiKey:set', key),
+  /** Shows a save dialog and writes the PDF. Resolves to the saved path, or null if cancelled. */
+  exportPdf: (req: PdfRequest): Promise<string | null> => ipcRenderer.invoke('pdf:export', req),
+  openLastExport: (): Promise<void> => ipcRenderer.invoke('pdf:openLast')
 }
 
 export type Api = typeof api

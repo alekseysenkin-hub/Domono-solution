@@ -79,6 +79,22 @@ export interface Report {
   updated_at: string | null
 }
 
+/** The editable part of a report. */
+export type ReportEdit = Pick<
+  Report,
+  'incident_summary' | 'key_events' | 'participants' | 'transcript_text'
+>
+
+/** Same rule as the backend (H:MM:SS or M:SS). */
+export const TIME_RE = /^(\d+:)?[0-5]?\d:[0-5]\d$/
+
+export function timeToSeconds(time: string): number {
+  return time
+    .trim()
+    .split(':')
+    .reduce((acc, part) => acc * 60 + Number(part), 0)
+}
+
 export interface BackendSettings {
   provider: string
   has_api_key: boolean

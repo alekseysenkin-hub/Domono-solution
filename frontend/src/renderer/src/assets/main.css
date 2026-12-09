@@ -336,3 +336,109 @@ h2 {
   overflow: auto;
   line-height: 1.5;
 }
+
+.alert--ok {
+  background: #e3f3e6;
+  border: 1px solid #b5dcbd;
+  margin: 0 0 16px;
+  word-break: break-all;
+}
+
+.editor__bar {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 8px 0;
+  margin-bottom: 8px;
+  background: var(--bg);
+}
+
+.editor__state {
+  margin-right: auto;
+}
+
+.editor__state--dirty {
+  color: #9a6700;
+  font-weight: 600;
+}
+
+.field {
+  flex: 1;
+  width: 100%;
+  font: inherit;
+  line-height: 1.5;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  resize: vertical;
+  field-sizing: content;
+  min-height: 34px;
+}
+
+.field--transcript {
+  max-height: 480px;
+  font-size: 13px;
+}
+
+.row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.input--time {
+  flex: 0 0 90px;
+  min-width: 0; /* inputs default to ~20 characters wide */
+  font-variant-numeric: tabular-nums;
+}
+
+.input--who {
+  flex: 0 0 260px;
+  min-width: 0;
+}
+
+.input--invalid {
+  border-color: var(--danger);
+  background: #fdeceb;
+}
+
+.row__buttons {
+  display: flex;
+  gap: 2px;
+  padding-top: 4px;
+}
+
+.icon-btn {
+  font: inherit;
+  width: 26px;
+  height: 26px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.icon-btn:hover {
+  border-color: var(--border);
+  background: var(--surface);
+}
+
+.icon-btn--danger:hover {
+  color: var(--danger);
+}
+
+.section-actions {
+  display: flex;
+  gap: 16px;
+}
+
+.hint {
+  margin: 0 0 8px;
+  font-size: 12px;
+}

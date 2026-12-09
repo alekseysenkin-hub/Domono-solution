@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { errorMessage } from '../api'
 
 type KeyStatus = Awaited<ReturnType<typeof window.api.apiKeyStatus>>
 
@@ -25,9 +26,7 @@ export default function SettingsDialog({ onClose }: Props): React.JSX.Element {
       setKey('')
       setChanged(true)
     } catch (e) {
-      setError(
-        (e as Error).message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
-      )
+      setError(errorMessage(e))
     } finally {
       setSaving(false)
     }

@@ -232,3 +232,62 @@ def test_live_report_generation():
     assert result.incident_summary
     assert all(e.time.count(":") == 2 for e in result.key_events)
     assert result.participants
+
+
+# --- Editing -----------------------------------------------------------------------------------
+
+
+def _ready_recording(c, video) -> str:
+    rec_id = _import(c, video)
+    wait_for_status(c, rec_id, "ready")
+    return rec_id
+
+
+EDIT = {
+    "incident_summary": "Edited summary.",
+    "key_events": [
+        {"time": " 0:00:05 ", "description": "Officer arrives."},
+        {"time": "1:23", "description": "Short form time."},
+    ],
+    "participants": [{"name_or_role": "J. Smith (officer)", "description": "Camera wearer."}],
+    "transcript_text": "[0:00:00] Corrected line.",
+}
+
+
+def test_save_edits_persists_and_keeps_provenance(tmp_path, video_with_audio):
+    data = tmp_path / "data"
+    with make_client(data) as c:
+        rec_id = _ready_recording(c, video_with_audio)
+        before = c.get(f"/recordings/{rec_id}/report").json()
+        r = c.put(f"/recordings/{rec_id}/report", json=EDIT)
+        assert r.status_code == 200
+        saved = r.json()
+    assert saved["incident_summary"] == "Edited summary."
+    assert [e["time"] for e in saved["key_events"]] == ["0:00:05", "1:23"]
+    assert saved["transcript_text"] == "[0:00:00] Corrected line."
+    assert saved["generated_by"] == before["generated_by"] == "fake"
+    assert saved["created_at"] == before["created_at"]
+    assert saved["updated_at"] is not None
+
+    with make_client(data) as c:  # survives a restart
+        assert c.get(f"/recordings/{rec_id}/report").json() == saved
+        # The original transcript is untouched by report edits.
+        assert "Demo transcript" in c.get(f"/recordings/{rec_id}/transcript").text
+
+
+@pytest.mark.parametrize("bad_time", ["", "soon", "0:61:00", "12", "1:2"])
+def test_save_rejects_bad_event_time(client, video_with_audio, bad_time):
+    rec_id = _ready_recording(client, video_with_audio)
+    body = {**EDIT, "key_events": [{"time": bad_time, "description": "x"}]}
+    r = client.put(f"/recordings/{rec_id}/report", json=body)
+    assert r.status_code == 422
+    assert "is not a time" in r.json()["detail"][0]["msg"]
+
+
+def test_save_requires_a_report(tmp_path, video_with_audio):
+    with make_client(tmp_path / "data") as c:
+        c.app.state.pipeline.generator_factory = lambda: StubGenerator(fail=True)
+        rec_id = _import(c, video_with_audio)
+        wait_for_status(c, rec_id, "failed")
+        assert c.put(f"/recordings/{rec_id}/report", json=EDIT).status_code == 409
+        assert c.put("/recordings/nope/report", json=EDIT).status_code == 404
