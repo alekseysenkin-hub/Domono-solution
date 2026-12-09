@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { deleteRecording, importRecording, listRecordings, processRecording } from '../api'
 import { formatBytes, formatDate, formatDuration } from '../format'
-import { ACTIVE, STATUS_LABEL, type Recording } from '../types'
+import { ACTIVE, HAS_TRANSCRIPT, STATUS_LABEL, type Recording } from '../types'
 
 interface Props {
   onOpen: (id: string) => void
@@ -128,7 +128,7 @@ export default function Recordings({ onOpen }: Props): React.JSX.Element {
             {recordings.map((rec) => (
               <tr key={rec.id}>
                 <td title={rec.source_path}>
-                  {rec.status === 'transcribed' ? (
+                  {HAS_TRANSCRIPT.includes(rec.status) ? (
                     <button className="btn btn--link" onClick={() => onOpen(rec.id)}>
                       {rec.original_name}
                     </button>
@@ -147,7 +147,7 @@ export default function Recordings({ onOpen }: Props): React.JSX.Element {
                   {rec.error && <div className="error-text">{rec.error}</div>}
                 </td>
                 <td className="actions">
-                  {rec.status === 'transcribed' && (
+                  {HAS_TRANSCRIPT.includes(rec.status) && (
                     <button className="btn btn--link" onClick={() => onOpen(rec.id)}>
                       Open
                     </button>

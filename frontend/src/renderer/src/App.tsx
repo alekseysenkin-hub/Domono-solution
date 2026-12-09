@@ -2,10 +2,10 @@ import { useCallback, useEffect, useState } from 'react'
 import { getSettings } from './api'
 import SettingsDialog from './components/SettingsDialog'
 import Recordings from './screens/Recordings'
-import TranscriptScreen from './screens/Transcript'
+import RecordingScreen from './screens/RecordingScreen'
 import type { BackendSettings } from './types'
 
-type View = { name: 'recordings' } | { name: 'transcript'; id: string }
+type View = { name: 'recordings' } | { name: 'recording'; id: string }
 
 function App(): React.JSX.Element {
   const [view, setView] = useState<View>({ name: 'recordings' })
@@ -42,9 +42,9 @@ function App(): React.JSX.Element {
       )}
       <main className="app__main">
         {view.name === 'recordings' ? (
-          <Recordings onOpen={(id) => setView({ name: 'transcript', id })} />
+          <Recordings onOpen={(id) => setView({ name: 'recording', id })} />
         ) : (
-          <TranscriptScreen id={view.id} onBack={() => setView({ name: 'recordings' })} />
+          <RecordingScreen id={view.id} onBack={() => setView({ name: 'recordings' })} />
         )}
       </main>
       {settingsOpen && (

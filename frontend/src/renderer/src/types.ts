@@ -1,5 +1,12 @@
 export type Status =
-  'importing' | 'imported' | 'extracting' | 'transcribing' | 'transcribed' | 'failed'
+  | 'importing'
+  | 'imported'
+  | 'extracting'
+  | 'transcribing'
+  | 'transcribed'
+  | 'generating'
+  | 'ready'
+  | 'failed'
 
 export interface Recording {
   id: string
@@ -14,8 +21,18 @@ export interface Recording {
   error: string | null
 }
 
-/** A job is running. Keep in sync with ACTIVE_STATUSES in backend/app/storage.py. */
-export const ACTIVE: Status[] = ['importing', 'extracting', 'transcribing']
+/** A job is running (all but the final statuses). Keep in sync with ACTIVE_STATUSES in backend/app/storage.py. */
+export const ACTIVE: Status[] = [
+  'importing',
+  'imported',
+  'extracting',
+  'transcribing',
+  'transcribed',
+  'generating'
+]
+
+/** A transcript has been saved, so the recording can be opened. */
+export const HAS_TRANSCRIPT: Status[] = ['transcribed', 'generating', 'ready']
 
 export const STATUS_LABEL: Record<Status, string> = {
   importing: 'Importing',
@@ -23,6 +40,8 @@ export const STATUS_LABEL: Record<Status, string> = {
   extracting: 'Extracting audio',
   transcribing: 'Transcribing',
   transcribed: 'Transcribed',
+  generating: 'Generating report',
+  ready: 'Ready',
   failed: 'Failed'
 }
 
@@ -38,6 +57,26 @@ export interface Transcript {
   provider: string
   created_at: string
   segments: Segment[]
+}
+
+export interface KeyEvent {
+  time: string // H:MM:SS
+  description: string
+}
+
+export interface Participant {
+  name_or_role: string
+  description: string
+}
+
+export interface Report {
+  incident_summary: string
+  key_events: KeyEvent[]
+  participants: Participant[]
+  transcript_text: string
+  generated_by: string
+  created_at: string
+  updated_at: string | null
 }
 
 export interface BackendSettings {

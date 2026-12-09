@@ -134,7 +134,8 @@ h2 {
 }
 
 .badge--imported,
-.badge--transcribed {
+.badge--transcribed,
+.badge--ready {
   background: #e3f3e6;
   color: var(--ok);
 }
@@ -268,4 +269,70 @@ h2 {
   padding: 6px 10px;
   border: 1px solid var(--border);
   border-radius: 6px;
+}
+
+.tabs {
+  display: flex;
+  gap: 4px;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 16px;
+}
+
+.tab {
+  font: inherit;
+  border: none;
+  background: none;
+  padding: 8px 14px;
+  cursor: pointer;
+  color: var(--muted);
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+}
+
+.tab--active {
+  color: var(--text);
+  border-bottom-color: var(--primary);
+  font-weight: 600;
+}
+
+.report-section {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 16px;
+  margin-bottom: 16px;
+}
+
+.report-section h3 {
+  margin: 0 0 8px;
+  font-size: 15px;
+}
+
+.report-section p {
+  margin: 0;
+  line-height: 1.6;
+}
+
+.report-section .table {
+  border: none;
+}
+
+.report-section .table td:first-child {
+  width: 90px;
+  font-variant-numeric: tabular-nums;
+}
+
+.participants {
+  margin: 0;
+  padding-left: 20px;
+  line-height: 1.6;
+}
+
+.report-transcript {
+  white-space: pre-wrap;
+  font-family: inherit;
+  margin: 0;
+  max-height: 320px;
+  overflow: auto;
+  line-height: 1.5;
 }

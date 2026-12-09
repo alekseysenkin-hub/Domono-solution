@@ -12,6 +12,7 @@ from fastapi.responses import JSONResponse
 
 from .api import router
 from .config import Settings
+from .pipeline import Pipeline
 from .storage import Store
 
 PUBLIC_PATHS = {"/health"}
@@ -22,6 +23,7 @@ def create_app(settings: Settings) -> FastAPI:
     app = FastAPI(title="DOMONO Incident Reports")
     app.state.settings = settings
     app.state.store = Store(settings.recordings_dir)
+    app.state.pipeline = Pipeline(app.state.store, settings)
     app.state.tasks = set()
 
     @app.middleware("http")

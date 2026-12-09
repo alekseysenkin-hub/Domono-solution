@@ -35,6 +35,10 @@ Frontend (`frontend/`, electron-vite + React + TS):
 - On startup, recordings left in an active status (`ACTIVE_STATUSES`) are marked `failed` as "Interrupted". New pipeline statuses must be added to both `ACTIVE_STATUSES` and the frontend's `ACTIVE` list in `types.ts`.
 - `POST /recordings {path}` validates the file with ffprobe synchronously (it must be readable and have an audio track), then copies it in a background task. The backend reads the file straight from disk; the video is never uploaded over HTTP.
 - Background tasks are started with `api._spawn`, which keeps a reference so the task isn't garbage-collected mid-flight.
+- After a successful import, the same task runs `pipeline.Pipeline.run`. It moves the recording through `extracting` → `transcribing` → `transcribed` → `generating` → `ready`, or to `failed`. Every status except `ready` and `failed` means a job is running, so a restart marks it interrupted.
+- `POST /recordings/{id}/process` is the UI's Retry button. It is allowed only for `failed` recordings. It resumes from `transcript.json` when one exists, so a failed report step doesn't pay for transcription again. It refuses `ready` recordings, because re-running would overwrite the report and the user's edits.
+- `media.extract_audio` takes only the first audio track (`-map 0:a:0 -vn`) as mono 16 kHz 32 kbps MP3. It splits that into `chunk_seconds` parts (10 min each) and uses ffmpeg's segment list for each chunk's start time.
+- Chunks are transcribed in parallel. A semaphore shared across the whole app caps concurrent uploads at `transcribe_concurrency`. The pipeline adds each chunk's start time to its segments' timestamps. The result is written to `transcript.json`, and the `audio/` folder is deleted after every run.
 - Tests generate their media with ffmpeg `lavfi` sources (`tests/conftest.py`), so ffmpeg and ffprobe must be on PATH. Packaged builds instead find them through `DOMONO_FFMPEG_DIR`.
 
 ## What is being built
@@ -57,6 +61,32 @@ A **prototype** Windows desktop app for DOMONO's body-worn camera. It turns the 
   - The backend is **not** frozen with PyInstaller, which can't cross-compile. It ships with the Windows embeddable Python plus `win_amd64` wheels fetched by `pip download --platform win_amd64`.
   - `ffmpeg.exe` is bundled.
   - When packaged, Electron runs `resources/python/python.exe` with working directory `resources/backend`.
+
+### AI providers (implemented)
+
+- `backend/app/ai/interfaces.py` defines `Transcriber`, `Segment`, `Transcript`, and `AIError`. An `AIError` message is shown to the user as-is.
+- `ai/openai_impl.py` is the only module that imports `openai`. It maps SDK exceptions to `AIError`. The SDK itself retries 429s, 5xx responses and connection errors.
+- `ai/fake_impl.py` produces placeholder segments with no network access.
+- `ai.make_transcriber(settings)` picks the provider. Tests override it through `app.state.pipeline.transcriber_factory`.
+- These environment variables are read by `config.Settings`:
+  - `DOMONO_AI_PROVIDER`: `openai` (default) or `fake`, for demos with no key.
+  - `DOMONO_OPENAI_BASE_URL`: for example a US data-residency endpoint, or a local mock.
+  - `DOMONO_TRANSCRIPTION_MODEL`: default `whisper-1`. The model must return segment timestamps through `verbose_json`.
+  - Electron passes its own environment through to the backend, so these can be set when running `npm run dev`.
+- Report generation lives in `backend/app/report.py`, which is provider-agnostic:
+  - The transcript is split into `report_window_seconds` windows (15 min), using each segment's start time. Windows with no speech are dropped.
+  - `ReportGenerator.extract` drafts each window in parallel. If there is more than one window, a single `merge` call combines the drafts.
+  - `transcript_text` is built locally from the transcript, never by the LLM.
+  - An empty transcript skips the LLM entirely.
+  - `ReportDraft` (in `interfaces.py`) doubles as the Structured Outputs JSON schema. Every field in it must stay required with no default, as strict mode requires.
+  - Prompts are in `ai/prompts.py`, so another chat provider can reuse them.
+  - Event times are `H:MM:SS` strings copied from the transcript's `[H:MM:SS]` markers.
+- `DOMONO_REPORT_MODEL` sets the report model (default `gpt-5.4-mini`).
+- The tests (`tests/conftest.py`) use the `fake` provider. `tests/test_openai_adapter.py` exercises the real SDK path with an `httpx.MockTransport`.
+- The OpenAI key is handled in `frontend/src/main/apiKey.ts`:
+  - It is encrypted with Electron `safeStorage` and stored at `userData/openai-key.bin`.
+  - The main process pushes it to the backend at startup and on every change (`PUT /settings/api-key`). The backend keeps it in memory only.
+  - The renderer can set or remove the key, but it can never read it back. It only sees `hasKey` and the last 4 characters.
 
 ### Workflow the code must support
 

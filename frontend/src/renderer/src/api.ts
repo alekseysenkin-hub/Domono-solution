@@ -1,4 +1,4 @@
-import type { BackendSettings, Recording, Transcript } from './types'
+import type { BackendSettings, Recording, Report, Transcript } from './types'
 
 let backend: Promise<{ url: string; token: string }> | null = null
 
@@ -37,5 +37,7 @@ export const processRecording = (id: string): Promise<Recording> =>
 
 export const getTranscript = (id: string): Promise<Transcript> =>
   apiFetch(`/recordings/${id}/transcript`)
+
+export const getReport = (id: string): Promise<Report> => apiFetch(`/recordings/${id}/report`)
 
 export const getSettings = (): Promise<BackendSettings> => apiFetch('/settings')

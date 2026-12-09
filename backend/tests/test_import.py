@@ -15,14 +15,14 @@ def test_import_copies_video_and_records_metadata(client: TestClient, video_with
     assert rec["video_file"] == "video.mp4"
     assert 2.5 < rec["duration_s"] < 3.5
 
-    rec = wait_for_status(client, rec["id"], "imported")
+    rec = wait_for_status(client, rec["id"], "ready")
     assert rec["progress"] == 1.0
 
     rec_dir = tmp_path / "data" / "recordings" / rec["id"]
     copied = rec_dir / "video.mp4"
     assert copied.read_bytes() == video_with_audio.read_bytes()
     assert not (rec_dir / "video.mp4.part").exists()
-    assert json.loads((rec_dir / "meta.json").read_text())["status"] == "imported"
+    assert json.loads((rec_dir / "meta.json").read_text())["status"] == "ready"
 
     assert [x["id"] for x in client.get("/recordings").json()] == [rec["id"]]
 
@@ -49,7 +49,7 @@ def test_import_rejects_video_without_audio(client: TestClient, video_without_au
 
 def test_delete_removes_folder(client: TestClient, video_with_audio, tmp_path):
     rec_id = client.post("/recordings", json={"path": str(video_with_audio)}).json()["id"]
-    wait_for_status(client, rec_id, "imported")
+    wait_for_status(client, rec_id, "ready")
     assert client.delete(f"/recordings/{rec_id}").status_code == 204
     assert not (tmp_path / "data" / "recordings" / rec_id).exists()
     assert client.get(f"/recordings/{rec_id}").status_code == 404
@@ -74,7 +74,7 @@ def test_restart_marks_interrupted_import_failed(tmp_path, video_with_audio):
     data = tmp_path / "data"
     with make_client(data) as c:
         rec_id = c.post("/recordings", json={"path": str(video_with_audio)}).json()["id"]
-        wait_for_status(c, rec_id, "imported")
+        wait_for_status(c, rec_id, "ready")
     # Simulate a crash mid-import by rewriting the persisted status.
     meta_path = data / "recordings" / rec_id / "meta.json"
     meta = json.loads(meta_path.read_text())

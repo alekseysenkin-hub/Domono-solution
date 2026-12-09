@@ -14,10 +14,17 @@ from pydantic import BaseModel
 class Status(StrEnum):
     IMPORTING = "importing"
     IMPORTED = "imported"
+    EXTRACTING = "extracting"  # ffmpeg: video -> audio chunks
+    TRANSCRIBING = "transcribing"  # STT on the chunks
+    TRANSCRIBED = "transcribed"  # transcript saved; the report step has not finished
+    GENERATING = "generating"  # LLM drafting the report
+    READY = "ready"  # transcript and report saved
     FAILED = "failed"
 
 
-ACTIVE_STATUSES = {Status.IMPORTING}
+# A job is running for these: every status but the two final ones (import, transcription and
+# report generation run as one job). Keep in sync with ACTIVE in frontend/.../types.ts.
+ACTIVE_STATUSES = set(Status) - {Status.READY, Status.FAILED}
 
 
 class RecordingMeta(BaseModel):
@@ -33,7 +40,7 @@ class RecordingMeta(BaseModel):
     error: str | None = None
 
 
-def _write_json_atomic(path: Path, data: str) -> None:
+def write_json_atomic(path: Path, data: str) -> None:
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(data, encoding="utf-8")
     os.replace(tmp, path)
@@ -66,7 +73,7 @@ class Store:
         return self.root / rec_id
 
     def _persist(self, meta: RecordingMeta) -> None:
-        _write_json_atomic(self.dir(meta.id) / "meta.json", meta.model_dump_json(indent=2))
+        write_json_atomic(self.dir(meta.id) / "meta.json", meta.model_dump_json(indent=2))
 
     def create(self, source: Path, size_bytes: int, duration_s: float) -> RecordingMeta:
         rec_id = uuid.uuid4().hex[:12]

@@ -27,11 +27,32 @@ def find_tool(name: str) -> str:
     return found
 
 
+def _env(name: str, default: str) -> str:
+    return os.environ.get(name) or default
+
+
 @dataclass
 class Settings:
     data_dir: Path = field(default_factory=default_data_dir)
     auth_token: str = ""
+    # Pushed by Electron at startup (PUT /settings/api-key); never written to disk by the backend.
     openai_api_key: str | None = None
+    # "openai", or "fake" for offline development and demos without a key.
+    ai_provider: str = field(default_factory=lambda: _env("DOMONO_AI_PROVIDER", "openai"))
+    # e.g. https://us.api.openai.com/v1 for US data residency projects; None = SDK default.
+    openai_base_url: str | None = field(
+        default_factory=lambda: os.environ.get("DOMONO_OPENAI_BASE_URL")
+    )
+    transcription_model: str = field(
+        default_factory=lambda: _env("DOMONO_TRANSCRIPTION_MODEL", "whisper-1")
+    )
+    # Chat model for report drafting; must support Structured Outputs.
+    report_model: str = field(default_factory=lambda: _env("DOMONO_REPORT_MODEL", "gpt-5.4-mini"))
+    # Long recordings are drafted per window, then merged (SOW: windows for > 15 min).
+    report_window_seconds: int = 900
+    # 10 min of 32 kbps mono MP3 is ~2.4 MB, far below the 25 MB STT upload limit.
+    chunk_seconds: int = 600
+    transcribe_concurrency: int = 4  # also caps concurrent report (LLM) requests
 
     @property
     def recordings_dir(self) -> Path:

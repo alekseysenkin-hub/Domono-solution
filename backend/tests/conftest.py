@@ -11,8 +11,10 @@ from app.main import create_app
 TOKEN = "test-token"
 
 
-def make_client(data_dir: Path) -> TestClient:
-    app = create_app(Settings(data_dir=data_dir, auth_token=TOKEN))
+def make_client(data_dir: Path, **settings) -> TestClient:
+    """App with the offline fake AI provider unless a test overrides it."""
+    settings = {"ai_provider": "fake", "openai_api_key": None, **settings}
+    app = create_app(Settings(data_dir=data_dir, auth_token=TOKEN, **settings))
     return TestClient(app, headers={"X-Auth-Token": TOKEN})
 
 
@@ -55,7 +57,7 @@ def wait_for_status(client: TestClient, rec_id: str, wanted: str, timeout: float
         rec = client.get(f"/recordings/{rec_id}").json()
         if rec["status"] == wanted:
             return rec
-        if rec["status"] == "failed":
+        if rec["status"] == "failed" and wanted != "failed":
             raise AssertionError(f"recording failed: {rec['error']}")
         time.sleep(0.05)
     raise AssertionError(f"timed out waiting for {wanted}, last: {rec}")

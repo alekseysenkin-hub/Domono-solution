@@ -49,10 +49,11 @@ def _copy_with_progress(store: Store, rec_id: str, src: Path, dst: Path, total: 
     return False
 
 
-async def run_import(store: Store, rec_id: str) -> None:
+async def run_import(store: Store, rec_id: str) -> bool:
+    """Copy the source video into the recording folder. True if it is ready for processing."""
     meta = store.get(rec_id)
     if meta is None:
-        return
+        return False
     dst = store.dir(rec_id) / meta.video_file
     try:
         done = await asyncio.to_thread(
@@ -60,6 +61,5 @@ async def run_import(store: Store, rec_id: str) -> None:
         )
     except OSError as e:
         store.update(rec_id, status=Status.FAILED, error=f"Copy failed: {e}")
-        return
-    if done:
-        store.update(rec_id, status=Status.IMPORTED, progress=1.0)
+        return False
+    return done and store.update(rec_id, status=Status.IMPORTED, progress=1.0) is not None
