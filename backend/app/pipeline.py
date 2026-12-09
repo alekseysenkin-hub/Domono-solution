@@ -65,7 +65,9 @@ class Pipeline:
                 transcript = await self._transcript(rec_id, self.transcriber_factory())
             await self._report(rec_id, generator, transcript)
         except _Cancelled:
-            pass
+            # The delete may have left files behind: on Windows a file still open by this job
+            # (ffmpeg reading the video) can't be removed. Everything is closed now.
+            shutil.rmtree(rec_dir, ignore_errors=True)
         except (AIError, media.MediaError) as e:
             self.store.update(rec_id, status=Status.FAILED, error=str(e))
         except Exception as e:

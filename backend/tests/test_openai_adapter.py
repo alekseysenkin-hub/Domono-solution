@@ -3,7 +3,7 @@
 import asyncio
 import os
 
-import httpx
+import httpx2
 import pytest
 
 from app.ai.interfaces import AIError
@@ -29,7 +29,7 @@ VERBOSE_JSON = {
 
 
 def _transcriber(handler, **kw) -> OpenAITranscriber:
-    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    client = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
     return OpenAITranscriber(api_key="sk-test", http_client=client, **kw)
 
 
@@ -43,11 +43,11 @@ def audio(tmp_path):
 def test_sends_audio_and_parses_segments(audio):
     seen = {}
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request: httpx2.Request) -> httpx2.Response:
         seen["url"] = str(request.url)
         seen["auth"] = request.headers["authorization"]
         seen["body"] = request.read()
-        return httpx.Response(200, json=VERBOSE_JSON)
+        return httpx2.Response(200, json=VERBOSE_JSON)
 
     segments = asyncio.run(_transcriber(handler).transcribe(audio))
 
@@ -64,7 +64,7 @@ def test_sends_audio_and_parses_segments(audio):
 
 def test_bad_key_becomes_user_facing_error(audio):
     def handler(request):
-        return httpx.Response(401, json={"error": {"message": "Incorrect API key provided"}})
+        return httpx2.Response(401, json={"error": {"message": "Incorrect API key provided"}})
 
     with pytest.raises(AIError, match="rejected the API key"):
         asyncio.run(_transcriber(handler).transcribe(audio))
@@ -72,7 +72,7 @@ def test_bad_key_becomes_user_facing_error(audio):
 
 def test_network_failure_becomes_user_facing_error(audio):
     def handler(request):
-        raise httpx.ConnectError("no route to host")
+        raise httpx2.ConnectError("no route to host")
 
     with pytest.raises(AIError, match="Could not reach OpenAI"):
         asyncio.run(_transcriber(handler, max_retries=0).transcribe(audio))

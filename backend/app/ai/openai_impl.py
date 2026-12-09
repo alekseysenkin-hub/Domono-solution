@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-import httpx
+import httpx2
 import openai
 
 from . import prompts
@@ -24,7 +24,7 @@ def _to_ai_error(e: openai.OpenAIError) -> AIError:
 
 
 def _client(
-    api_key: str, base_url: str | None, http_client: httpx.AsyncClient | None, max_retries: int
+    api_key: str, base_url: str | None, http_client: httpx2.AsyncClient | None, max_retries: int
 ) -> openai.AsyncOpenAI:
     # The SDK retries connection errors, 408/409/429 and 5xx with exponential backoff.
     return openai.AsyncOpenAI(
@@ -42,7 +42,7 @@ class OpenAITranscriber:
         api_key: str,
         model: str = "whisper-1",
         base_url: str | None = None,
-        http_client: httpx.AsyncClient | None = None,
+        http_client: httpx2.AsyncClient | None = None,
         max_retries: int = 4,
     ):
         self.model = model
@@ -76,7 +76,7 @@ class OpenAIReportGenerator:
         api_key: str,
         model: str,
         base_url: str | None = None,
-        http_client: httpx.AsyncClient | None = None,
+        http_client: httpx2.AsyncClient | None = None,
         max_retries: int = 4,
     ):
         self.model = model

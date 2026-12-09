@@ -1,7 +1,7 @@
 import asyncio
 import json
 
-import httpx
+import httpx2
 import pytest
 from conftest import make_client, wait_for_status
 from test_pipeline import RecordingTranscriber, _import
@@ -154,7 +154,7 @@ def chat_response(content: str | None, finish_reason: str = "stop", refusal: str
 
 
 def openai_generator(handler) -> OpenAIReportGenerator:
-    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    client = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
     return OpenAIReportGenerator(api_key="sk-test", model="gpt-test", http_client=client)
 
 
@@ -162,10 +162,10 @@ def test_openai_generator_uses_structured_outputs():
     seen = {}
     expected = draft("A man was stopped.", "0:00:03")
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request: httpx2.Request) -> httpx2.Response:
         seen["url"] = str(request.url)
         seen["body"] = json.loads(request.read())
-        return httpx.Response(200, json=chat_response(expected.model_dump_json()))
+        return httpx2.Response(200, json=chat_response(expected.model_dump_json()))
 
     result = asyncio.run(openai_generator(handler).extract("[0:00:03] Stop right there.", 1, 1))
 
@@ -190,7 +190,7 @@ def test_openai_generator_merge_sends_partials():
 
     def handler(request):
         seen["body"] = json.loads(request.read())
-        return httpx.Response(200, json=chat_response(draft("merged").model_dump_json()))
+        return httpx2.Response(200, json=chat_response(draft("merged").model_dump_json()))
 
     asyncio.run(openai_generator(handler).merge([draft("first"), draft("second")]))
     prompt = seen["body"]["messages"][1]["content"]
@@ -206,7 +206,7 @@ def test_openai_generator_merge_sends_partials():
     ],
 )
 def test_openai_generator_failures_become_user_facing(response, message):
-    gen = openai_generator(lambda request: httpx.Response(200, json=response))
+    gen = openai_generator(lambda request: httpx2.Response(200, json=response))
     with pytest.raises(AIError, match=message):
         asyncio.run(gen.extract("[0:00:01] hi", 1, 1))
 

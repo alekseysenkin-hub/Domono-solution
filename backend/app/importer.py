@@ -30,6 +30,7 @@ def _copy_with_progress(store: Store, rec_id: str, src: Path, dst: Path, total: 
     """Copy src→dst via a .part file. Returns False if the recording was deleted meanwhile."""
     part = dst.with_suffix(dst.suffix + ".part")
     copied, last_persisted = 0, 0.0
+    completed = False
     with open(src, "rb") as fin, open(part, "wb") as fout:
         while buf := fin.read(CHUNK):
             fout.write(buf)
@@ -41,9 +42,13 @@ def _copy_with_progress(store: Store, rec_id: str, src: Path, dst: Path, total: 
             if persist:
                 last_persisted = progress
         else:
-            part.replace(dst)
-            return True
-    # Deleted mid-copy. On Windows the open .part file blocked the delete, so clean up here.
+            completed = True
+    # Both renaming and deleting must happen after the files are closed: Windows refuses to
+    # rename or delete an open file (sharing violation).
+    if completed:
+        part.replace(dst)
+        return True
+    # Deleted mid-copy; the open .part file may have blocked the folder delete, so finish it here.
     part.unlink(missing_ok=True)
     shutil.rmtree(dst.parent, ignore_errors=True)
     return False

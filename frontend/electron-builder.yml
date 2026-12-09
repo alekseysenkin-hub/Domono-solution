@@ -13,6 +13,14 @@ asarUnpack:
   - resources/**
 win:
   executableName: DomonoReports
+  # Staged by scripts/build-win.sh; backend.ts expects these under process.resourcesPath.
+  extraResources:
+    - from: ../build/win/python
+      to: python
+    - from: ../build/win/backend
+      to: backend
+    - from: ../build/win/ffmpeg
+      to: ffmpeg
 nsis:
   artifactName: ${name}-${version}-setup.${ext}
   shortcutName: ${productName}

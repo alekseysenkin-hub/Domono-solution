@@ -101,6 +101,25 @@ A **prototype** Windows desktop app for DOMONO's body-worn camera. It turns the 
   - The renderer can open only the most recent export (`pdf:openLast`), never an arbitrary path.
 - To drive the dev app in tests, run `npx electron-vite dev --inspect <port> -- --remote-debugging-port=<port>`. The renderer is reachable over CDP, and the main process over the Node inspector (`process.mainModule.require('electron')`, for example to stub `dialog.showSaveDialog`).
 
+### Windows build (`scripts/build-win.sh`)
+
+- Run `scripts/build-win.sh`, or `npm run build:win` from `frontend/`. The installer is written to `frontend/dist/*-setup.exe`. Add `--stage-only` to stop once `build/win/` is staged (the `python/`, `backend/` and `ffmpeg/` folders that electron-builder copies into `resources/`).
+- Downloads are cached in `build/cache` and checked against the SHA-256 hashes pinned in the script.
+- The NSIS step runs a **32-bit** stub under Wine to generate the uninstaller, so the system Wine needs i386 support: `sudo dpkg --add-architecture i386 && sudo apt update && sudo apt install wine32:i386`. electron-builder's `toolsets.wine: 1.0.1` bundle is broken on Linux, because it ships no Windows DLLs.
+- `python312._pth` replaces `sys.path` entirely, and the working directory is **not** included. That's why it lists `..\backend` explicitly.
+- Bytecode is precompiled with `unchecked-hash` .pyc files, which Python uses without checking the source. Always re-stage after changing backend code; never patch the `.py` files in `build/win` by hand.
+- Backend code must not import packages that only the dev dependencies provide. For example, openai ≥3 uses `httpx2`, not `httpx`. The script checks this with `uv run --isolated --no-dev`.
+- Windows refuses to rename or delete an open file. Close a file before calling `replace`, `unlink` or `rmtree` on it (see `importer._copy_with_progress`).
+- The build uses its own Wine prefix (`build/wineprefix`), because a `~/.wine` created before wine32 was installed is 64-bit only.
+- To test the installer under Wine:
+  - Use a throwaway `WINEPREFIX`, because Wine links its Desktop to the real `~/Desktop` and the installer creates a desktop shortcut there.
+  - Run `setup.exe /S` for a silent per-user install into `%LOCALAPPDATA%\Programs\domono-incident-reports`.
+  - Wine's `powershell.exe` is a stub that returns success for everything, so the installer's "app is running" check aborts with exit 2. Replace the stub in `system32` and `syswow64` with any program that exits non-zero.
+  - The installed app starts and launches its backend under Wine, but the Chromium renderer doesn't come up, so test the UI on real Windows.
+- To smoke-test the packaged backend under 64-bit Wine, run it from `frontend/dist/win-unpacked/resources/backend` with `sleep 900 | wine ../python/python.exe -m app.main --port N --watch-parent 2>&1 | cat > log`, setting `DOMONO_FFMPEG_DIR` to a `Z:\…\ffmpeg` path.
+  - Python under Wine fails with "Invalid handle" if stdout is redirected to a file, so pipe it through `cat` as shown.
+  - It also needs a stdin pipe, as Electron provides.
+
 ### Workflow the code must support
 
 1. The camera mounts over USB as an ordinary drive.
