@@ -10,7 +10,9 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from .api import router
 from .config import Settings
+from .storage import Store
 
 PUBLIC_PATHS = {"/health"}
 
@@ -19,6 +21,8 @@ def create_app(settings: Settings) -> FastAPI:
     settings.data_dir.mkdir(parents=True, exist_ok=True)
     app = FastAPI(title="DOMONO Incident Reports")
     app.state.settings = settings
+    app.state.store = Store(settings.recordings_dir)
+    app.state.tasks = set()
 
     @app.middleware("http")
     async def require_token(request: Request, call_next):
@@ -41,6 +45,8 @@ def create_app(settings: Settings) -> FastAPI:
     @app.get("/health")
     def health() -> dict:
         return {"status": "ok"}
+
+    app.include_router(router)
 
     return app
 

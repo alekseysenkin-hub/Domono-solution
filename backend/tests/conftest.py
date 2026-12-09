@@ -1,14 +1,61 @@
+import subprocess
+import time
+from pathlib import Path
+
 import pytest
 from fastapi.testclient import TestClient
 
-from app.config import Settings
+from app.config import Settings, find_tool
 from app.main import create_app
 
 TOKEN = "test-token"
 
 
+def make_client(data_dir: Path) -> TestClient:
+    app = create_app(Settings(data_dir=data_dir, auth_token=TOKEN))
+    return TestClient(app, headers={"X-Auth-Token": TOKEN})
+
+
 @pytest.fixture
 def client(tmp_path):
-    app = create_app(Settings(data_dir=tmp_path, auth_token=TOKEN))
-    with TestClient(app, headers={"X-Auth-Token": TOKEN}) as c:
+    with make_client(tmp_path / "data") as c:
         yield c
+
+
+def _ffmpeg(*args: str) -> None:
+    subprocess.run([find_tool("ffmpeg"), "-v", "error", "-y", *args], check=True)
+
+
+@pytest.fixture(scope="session")
+def media_dir(tmp_path_factory) -> Path:
+    return tmp_path_factory.mktemp("media")
+
+
+@pytest.fixture(scope="session")
+def video_with_audio(media_dir) -> Path:
+    out = media_dir / "CAM_0001.MP4"
+    _ffmpeg(
+        "-f", "lavfi", "-i", "testsrc=duration=3:size=160x120:rate=10",
+        "-f", "lavfi", "-i", "sine=frequency=440:duration=3",
+        "-c:v", "libx264", "-c:a", "aac", "-shortest", str(out),
+    )  # fmt: skip
+    return out
+
+
+@pytest.fixture(scope="session")
+def video_without_audio(media_dir) -> Path:
+    out = media_dir / "silent.mp4"
+    _ffmpeg("-f", "lavfi", "-i", "testsrc=duration=1:size=160x120:rate=10", str(out))
+    return out
+
+
+def wait_for_status(client: TestClient, rec_id: str, wanted: str, timeout: float = 10) -> dict:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        rec = client.get(f"/recordings/{rec_id}").json()
+        if rec["status"] == wanted:
+            return rec
+        if rec["status"] == "failed":
+            raise AssertionError(f"recording failed: {rec['error']}")
+        time.sleep(0.05)
+    raise AssertionError(f"timed out waiting for {wanted}, last: {rec}")

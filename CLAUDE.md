@@ -25,7 +25,17 @@ Frontend (`frontend/`, electron-vite + React + TS):
 - The renderer gets `{url, token}` over IPC (`backend:info`) and sends the token as `X-Auth-Token` on every request (`frontend/src/renderer/src/api.ts`). Every route except `/health` requires it.
 - `--watch-parent` makes the backend exit when its stdin pipe from Electron closes. That prevents an orphaned backend if Electron crashes or is killed; don't change the spawn to `stdio: 'ignore'`.
 - The renderer is cross-origin to the backend (the Vite dev server, or `file://`, which sends `Origin: null`). CORS in `backend/app/main.py` allows exactly those two origins. The CSP in `frontend/src/renderer/index.html` allows `connect-src http://127.0.0.1:*`.
-- The window runs with `sandbox: true` and `contextIsolation: true`, so the preload can use only `contextBridge` and `ipcRenderer`.
+- The window runs with `sandbox: true` and `contextIsolation: true`, so the preload can use only `contextBridge` and `ipcRenderer`. Dropped files have no `File.path` in Electron 32+, so the renderer gets their paths through `window.api.pathForFile` (`webUtils.getPathForFile`).
+
+## Recording storage and jobs
+
+- Each recording lives in `<data_dir>/recordings/<id>/`, which holds `meta.json` and `video.<ext>`. The data dir is `%APPDATA%\DomonoReports` on Windows and `~/.local/share/DomonoReports` on Linux, so dev runs write there.
+- `backend/app/storage.py` `Store` is the only way to read or change recordings. Its in-memory state is authoritative and thread-safe, and `meta.json` is written atomically to mirror it. `update(..., persist=False)` is for high-frequency progress updates.
+- `Store.update()` returns `None` once a recording has been deleted. Background jobs must check for this and stop; see `importer._copy_with_progress`.
+- On startup, recordings left in an active status (`ACTIVE_STATUSES`) are marked `failed` as "Interrupted". New pipeline statuses must be added to both `ACTIVE_STATUSES` and the frontend's `ACTIVE` list in `types.ts`.
+- `POST /recordings {path}` validates the file with ffprobe synchronously (it must be readable and have an audio track), then copies it in a background task. The backend reads the file straight from disk; the video is never uploaded over HTTP.
+- Background tasks are started with `api._spawn`, which keeps a reference so the task isn't garbage-collected mid-flight.
+- Tests generate their media with ffmpeg `lavfi` sources (`tests/conftest.py`), so ffmpeg and ffprobe must be on PATH. Packaged builds instead find them through `DOMONO_FFMPEG_DIR`.
 
 ## What is being built
 

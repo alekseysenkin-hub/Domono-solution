@@ -1,0 +1,87 @@
+import json
+
+from conftest import make_client, wait_for_status
+from fastapi.testclient import TestClient
+
+from app import importer
+from app.storage import Store
+
+
+def test_import_copies_video_and_records_metadata(client: TestClient, video_with_audio, tmp_path):
+    r = client.post("/recordings", json={"path": str(video_with_audio)})
+    assert r.status_code == 201
+    rec = r.json()
+    assert rec["original_name"] == "CAM_0001.MP4"
+    assert rec["video_file"] == "video.mp4"
+    assert 2.5 < rec["duration_s"] < 3.5
+
+    rec = wait_for_status(client, rec["id"], "imported")
+    assert rec["progress"] == 1.0
+
+    rec_dir = tmp_path / "data" / "recordings" / rec["id"]
+    copied = rec_dir / "video.mp4"
+    assert copied.read_bytes() == video_with_audio.read_bytes()
+    assert not (rec_dir / "video.mp4.part").exists()
+    assert json.loads((rec_dir / "meta.json").read_text())["status"] == "imported"
+
+    assert [x["id"] for x in client.get("/recordings").json()] == [rec["id"]]
+
+
+def test_import_rejects_missing_file(client: TestClient, tmp_path):
+    r = client.post("/recordings", json={"path": str(tmp_path / "nope.mp4")})
+    assert r.status_code == 400
+    assert "not found" in r.json()["detail"]
+
+
+def test_import_rejects_non_media_file(client: TestClient, tmp_path):
+    bogus = tmp_path / "notes.mp4"
+    bogus.write_text("not a video")
+    r = client.post("/recordings", json={"path": str(bogus)})
+    assert r.status_code == 400
+    assert "readable media" in r.json()["detail"]
+
+
+def test_import_rejects_video_without_audio(client: TestClient, video_without_audio):
+    r = client.post("/recordings", json={"path": str(video_without_audio)})
+    assert r.status_code == 400
+    assert "no audio" in r.json()["detail"]
+
+
+def test_delete_removes_folder(client: TestClient, video_with_audio, tmp_path):
+    rec_id = client.post("/recordings", json={"path": str(video_with_audio)}).json()["id"]
+    wait_for_status(client, rec_id, "imported")
+    assert client.delete(f"/recordings/{rec_id}").status_code == 204
+    assert not (tmp_path / "data" / "recordings" / rec_id).exists()
+    assert client.get(f"/recordings/{rec_id}").status_code == 404
+    assert client.delete(f"/recordings/{rec_id}").status_code == 404
+
+
+def test_copy_stops_and_cleans_up_when_recording_deleted(tmp_path, video_with_audio):
+    store = Store(tmp_path / "recordings")
+    meta = store.create(video_with_audio, video_with_audio.stat().st_size, 3.0)
+    rec_dir = store.dir(meta.id)
+    store._items.pop(meta.id)  # deleted from the app's view; folder still on disk (Windows case)
+
+    done = importer._copy_with_progress(
+        store, meta.id, video_with_audio, rec_dir / meta.video_file, meta.size_bytes
+    )
+
+    assert done is False
+    assert not rec_dir.exists()
+
+
+def test_restart_marks_interrupted_import_failed(tmp_path, video_with_audio):
+    data = tmp_path / "data"
+    with make_client(data) as c:
+        rec_id = c.post("/recordings", json={"path": str(video_with_audio)}).json()["id"]
+        wait_for_status(c, rec_id, "imported")
+    # Simulate a crash mid-import by rewriting the persisted status.
+    meta_path = data / "recordings" / rec_id / "meta.json"
+    meta = json.loads(meta_path.read_text())
+    meta["status"] = "importing"
+    meta_path.write_text(json.dumps(meta))
+
+    with make_client(data) as c:
+        rec = c.get(f"/recordings/{rec_id}").json()
+    assert rec["status"] == "failed"
+    assert "Interrupted" in rec["error"]
