@@ -162,7 +162,9 @@ a camera pan, hard cuts, a 20-minute 1080p clip) and on real files. Findings:
      an image is unclear.
 3. **Selection** is local and deterministic. The app keeps about **one highlight per 5 minutes
    (at least 4, at most 24)**, the most important first, keeping chosen frames apart (20 s, or
-   less for short clips). The result is sorted by time.
+   less for short clips). Among picks of equal importance, the one farthest from those already
+   chosen wins, so a long recording gets highlights from its whole length, not only its first
+   hour (importance is only 1 to 5, so ties are common). The result is sorted by time.
 4. The chosen frames are copied to `highlights/`, and `video.json` is written. The other frames
    are deleted.
 
@@ -228,6 +230,7 @@ The report sections are:
 | Silence / no speech | An empty transcript. If there are no highlights either, the report says no speech was detected and the LLM is **not** called. |
 | Very long recording (up to 4 h) | 24 pieces of 10 min (or ~480 pieces of ~30 s for text-only models), transcribed 4 at a time. |
 | No pause within 45 s (text-only models) | The piece is cut at 30 s. |
+| Recording just over a multiple of 10 min (e.g. 600.02 s) | A last piece shorter than 30 s is added to the previous one. A piece of a few milliseconds would be rejected by OpenAI (minimum 0.1 s), and Whisper tends to invent text for very short audio. Text-only models never get a last piece shorter than 15 s. |
 | Model without timestamps | Times are approximate (within ~30 s), and the Transcript tab says so. |
 
 ### Video analysis
@@ -277,6 +280,40 @@ The report sections are:
 | Highlight image missing at PDF time | The PDF shows "Image unavailable" in its place. |
 | Unsaved edits when exporting | They are saved first. A validation error (bad event time) stops the export. |
 | Text with HTML or special characters | Escaped in the PDF. |
+
+## 4-hour test
+
+A keyless end-to-end run of the real backend against a local mock of the OpenAI API, done on the
+dev machine (14 cores, 46 GB RAM).
+
+**Test file.** A 4-hour, 1080p30 H.264 file, 7.8 GB, with a key frame every second and mono
+AAC audio. It is a 10-minute clip repeated 24 times. Each clip has 3 minutes of a static noisy
+scene, 4 minutes of constant motion and 3 minutes of real camera footage. There is speech for
+about 27 s in every minute.
+
+**Results**
+
+| Measure | Value |
+| --- | --- |
+| Local processing only (mock answers instantly) | **1.5 min**: import 3 s (copy), audio extraction and frame sampling in parallel 80 s, the rest under 10 s |
+| With simulated API latency (assumed: STT 30 s per 10-min piece, 15 s per vision request, 25 s per report window, 40 s for the merge) | **10.4 min**: import 3 s, audio extraction 84 s, transcription 180 s, video analysis 215 s, report 142 s |
+| Speech-to-text uploads | 24 MP3 pieces, at most 2.3 MB each |
+| Frames sampled | 2,136 (out of 432,000 video frames), JPEG 20 KB on average |
+| Vision requests | 54, 16 to 40 frames each |
+| Report requests | 16 window drafts + 1 merge; longest prompt 25,000 characters |
+| Highlights | 24, spread from 0:07 to 3:58 |
+| Peak memory | 1.2 GB in total (backend 120 MB; the rest is up to 5 ffmpeg processes) |
+| Peak temporary disk | audio 55 MB, frames 41 MB; both deleted at the end. The imported copy of the video needs as much space as the original. |
+| CPU | about 9.5 CPU-minutes, almost all in ffmpeg |
+
+With real OpenAI latencies the total depends mostly on the API, but it should stay within the
+10 to 30 minute target. Steps run one after another: video analysis waits for the transcript, and
+it is used as context. Starting vision requests during transcription would save a few minutes.
+
+The test found two bugs, both now fixed and covered by tests:
+- A recording just over 10 minutes long ended in a 2-ms audio piece (see the transcription edge
+  cases).
+- With equal importance scores, all 24 highlights came from the first hour.
 
 ## Settings and models
 

@@ -89,18 +89,33 @@ async def analyze_frames(
 def select_highlights(
     picks: list[tuple[Frame, HighlightDraft]], duration_s: float
 ) -> list[tuple[Frame, HighlightDraft]]:
-    """Keep the most important picks, spaced apart, in chronological order."""
+    """Keep the most important picks, spaced apart, in chronological order.
+
+    Importance is only 1 to 5, so a long recording has many ties (a 4-hour test had far more
+    than 24 frames at the top level). Within one level the pick farthest from those already
+    chosen wins, so equal highlights cover the whole recording instead of its first hour.
+    """
     budget = highlight_budget(duration_s)
     spacing = min(20.0, duration_s / (2 * budget)) if duration_s > 0 else 0.0
-    ranked = sorted(picks, key=lambda p: (-max(1, min(5, p[1].importance)), p[0].time_s))
     chosen: list[tuple[Frame, HighlightDraft]] = []
-    for frame, draft in ranked:
-        if len(chosen) == budget:
-            break
-        if not draft.description.strip():
-            continue
-        if all(abs(frame.time_s - c.time_s) >= spacing for c, _ in chosen):
-            chosen.append((frame, draft))
+    for level in range(5, 0, -1):
+        left = [
+            p
+            for p in picks
+            if max(1, min(5, p[1].importance)) == level and p[1].description.strip()
+        ]
+        while left and len(chosen) < budget:
+
+            def gap(p: tuple[Frame, HighlightDraft]) -> float:
+                return min((abs(p[0].time_s - c.time_s) for c, _ in chosen), default=math.inf)
+
+            left = [p for p in left if gap(p) >= spacing]
+            if not left:
+                break
+            # Farthest from the chosen ones; the first pick of all is the earliest.
+            best = max(left, key=lambda p: (gap(p), -p[0].time_s))
+            chosen.append(best)
+            left.remove(best)
     return sorted(chosen, key=lambda p: p[0].time_s)
 
 

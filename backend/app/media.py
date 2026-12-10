@@ -131,12 +131,19 @@ def extract_audio(
     """
     out_dir.mkdir(parents=True, exist_ok=True)
     chunk_list = out_dir / "chunks.csv"
+    if total_s > 0:
+        cuts = chunk_cuts(total_s, chunk_seconds)
+        # Without cuts: one piece (segment_time longer than any recording).
+        split = ["-segment_times", ",".join(f"{c:.3f}" for c in cuts)] if cuts else [
+            "-segment_time", str(10**6)]  # fmt: skip
+    else:  # unknown length: plain fixed-size pieces
+        split = ["-segment_time", str(chunk_seconds)]
     cmd = [
         find_tool("ffmpeg"),
         "-loglevel", "level+error", "-nostdin", "-y",
         "-i", str(video),
         "-map", "0:a:0", "-vn", "-sn", "-dn", *_AUDIO_OUT,
-        "-f", "segment", "-segment_time", str(chunk_seconds), "-reset_timestamps", "1",
+        "-f", "segment", *split, "-reset_timestamps", "1",
         "-segment_list", str(chunk_list), "-segment_list_type", "csv",
         "-progress", "pipe:1", "-nostats",
         str(out_dir / "chunk_%04d.mp3"),
@@ -145,6 +152,22 @@ def extract_audio(
     if _run_ffmpeg(cmd, log_path, total_s, on_progress, "Audio extraction") is None:
         return None
     return _read_chunk_list(out_dir, chunk_list)
+
+
+def chunk_cuts(total_s: float, chunk_seconds: float) -> list[float]:
+    """Cut points every chunk_seconds; a short last piece stays in the one before it.
+
+    A recording just over a multiple of chunk_seconds (600.02 s) would otherwise end in a
+    piece of a few milliseconds: OpenAI rejects audio under 0.1 s, and Whisper tends to invent
+    text ("Thank you.") for a fraction of a second of sound.
+    """
+    min_tail = min(30.0, chunk_seconds / 4)
+    cuts: list[float] = []
+    cut = float(chunk_seconds)
+    while total_s - cut >= min_tail:
+        cuts.append(cut)
+        cut += chunk_seconds
+    return cuts
 
 
 def _read_chunk_list(out_dir: Path, chunk_list: Path) -> list[AudioChunk]:
@@ -170,7 +193,10 @@ def pause_cuts(
     last = 0.0
     while total_s - last > max_s:
         want = last + target_s
-        near = [m for m in mids if last + target_s / 2 <= m <= last + max_s]
+        # Never cut so late that the last piece would be a sliver (see chunk_cuts).
+        near = [
+            m for m in mids if last + target_s / 2 <= m <= min(last + max_s, total_s - target_s / 2)
+        ]
         cut = min(near, key=lambda m: abs(m - want)) if near else want
         cuts.append(cut)
         last = cut

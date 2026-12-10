@@ -139,6 +139,16 @@ def test_pause_cuts_prefer_pauses_and_cap_length():
     assert media.pause_cuts([], 100, 30, 45) == [30, 60]
     assert media.pause_cuts([(20, 21), (29, 30), (70, 71)], 100, 30, 45) == [29.5, 70.5]
     assert media.pause_cuts([(1, 2)], 40, 30, 45) == []
+    # A pause 1 s before the end is not used: the last piece would be a sliver.
+    assert media.pause_cuts([(44.5, 45.5)], 46, 30, 45) == [30]
+
+
+def test_chunk_cuts_fold_a_short_tail():
+    assert media.chunk_cuts(1800, 600) == [600, 1200]
+    assert media.chunk_cuts(600.02, 600) == []  # was a 2-ms second chunk, which OpenAI rejects
+    assert media.chunk_cuts(1229, 600) == [600]  # 29 s tail joins the previous piece
+    assert media.chunk_cuts(1230, 600) == [600, 1200]
+    assert media.chunk_cuts(3.05, 1) == [1, 2]  # tests use 1-s chunks: tail limit is 1/4 chunk
 
 
 # --- Highlight selection ----------------------------------------------------------------------
@@ -160,6 +170,15 @@ def test_selection_ranks_spaces_and_sorts():
     assert t == sorted(t)
     assert 1805 in t and 1810 not in t  # too close to a more important one
     assert all(b - a >= 20 for a, b in zip(t, t[1:], strict=False))
+
+
+def test_selection_spreads_equal_importance_over_the_recording():
+    # 4 h with a top-rated pick every 2 minutes: the 24 kept must cover all of it.
+    picks = [pick(t, 5) for t in range(0, 14400, 120)]
+    t = [f.time_s for f, _ in select_highlights(picks, 14400)]
+    assert len(t) == 24
+    assert t[0] == 0 and t[-1] == 14280
+    assert max(b - a for a, b in zip(t, t[1:], strict=False)) <= 14400 / 16
 
 
 def test_selection_on_short_clip_and_empty_descriptions():
