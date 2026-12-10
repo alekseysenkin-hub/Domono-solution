@@ -123,6 +123,7 @@ A **prototype** Windows desktop app for DOMONO's body-worn camera. It turns the 
 ### Windows build (`scripts/build-win.sh`)
 
 - Run `scripts/build-win.sh`, or `npm run build:win` from `frontend/`. The installer is written to `frontend/dist/*-setup.exe`. Add `--stage-only` to stop once `build/win/` is staged (the `python/`, `backend/` and `ffmpeg/` folders that electron-builder copies into `resources/`).
+- The app icon (`frontend/build/icon.ico`/`icon.png`, `frontend/resources/icon.png`) and the transparent header/PDF logo (`frontend/resources/logo.png`, plus a full-size `assets/DOMONO_Logo_transparent.png`) are generated from `assets/DOMONO_Logo.png` by `scripts/make-icons.py` (`uv run --no-project --with pillow python scripts/make-icons.py`); edit the script, not the PNGs.
 - Downloads are cached in `build/cache` and checked against the SHA-256 hashes pinned in the script.
 - The NSIS step runs a **32-bit** stub under Wine to generate the uninstaller, so the system Wine needs i386 support: `sudo dpkg --add-architecture i386 && sudo apt update && sudo apt install wine32:i386`. electron-builder's `toolsets.wine: 1.0.1` bundle is broken on Linux, because it ships no Windows DLLs.
 - `python312._pth` replaces `sys.path` entirely, and the working directory is **not** included. That's why it lists `..\backend` explicitly.

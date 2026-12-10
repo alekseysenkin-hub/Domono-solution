@@ -1,5 +1,5 @@
 import { randomBytes } from 'crypto'
-import { rm, writeFile } from 'fs/promises'
+import { readFile, rm, writeFile } from 'fs/promises'
 import { join, parse } from 'path'
 import { app, BrowserWindow, dialog, shell } from 'electron'
 import type { BackendInfo } from './backend'
@@ -55,19 +55,18 @@ async function loadFrames(req: PdfRequest, backend: BackendInfo): Promise<Map<st
   return frames
 }
 
-// Inline SVG of the app's logo (shield with a camera lens), as in the app header.
-const LOGO = `<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
-  <path d="M12 2.5 4.5 5.5v6c0 4.7 3.2 8.6 7.5 10 4.3-1.4 7.5-5.3 7.5-10v-6z" fill="none"
-    stroke="#fff" stroke-width="1.8" stroke-linejoin="round"/>
-  <circle cx="12" cy="11.5" r="3.6" fill="none" stroke="#fff" stroke-width="1.8"/>
-  <circle cx="12" cy="11.5" r="1.3" fill="#fff"/></svg>`
+/** The DOMONO logo as a data: URI (the print window only loads data: images). */
+async function loadLogo(path: string): Promise<string> {
+  return `data:image/png;base64,${(await readFile(path)).toString('base64')}`
+}
 
 const section = (n: number, title: string): string =>
   `<h2><span class="num">${n}</span>${title}</h2>`
 
 export function reportHtml(
   { recording, report }: PdfRequest,
-  frames: Map<string, string> = new Map()
+  frames: Map<string, string> = new Map(),
+  logo = ''
 ): string {
   const events = report.key_events.length
     ? `<table class="grid"><thead><tr><th class="time">Time</th><th>Event</th></tr></thead><tbody>${report.key_events
@@ -115,11 +114,8 @@ export function reportHtml(
               padding: 12pt 16pt; border-radius: 8pt; color: #fff;
               background: radial-gradient(120% 180% at 100% 0%, rgba(80,150,255,.35), transparent 55%),
                           linear-gradient(100deg, #0b1d35 0%, #12305a 45%, #1f5fbf 100%); }
-  .brand { display: flex; align-items: center; gap: 8pt; }
-  .mark { display: inline-flex; align-items: center; justify-content: center; width: 26pt;
-          height: 26pt; border-radius: 7pt; background: rgba(255,255,255,.14);
-          border: 1px solid rgba(255,255,255,.28); }
-  .name { font-weight: 700; letter-spacing: .22em; font-size: 12pt; }
+  .brand { display: flex; align-items: center; gap: 10pt; }
+  .logo { height: 26pt; width: auto; display: block; }
   .product { font-weight: 300; font-size: 12pt; color: rgba(255,255,255,.85); padding-left: 8pt;
              border-left: 1px solid rgba(255,255,255,.35); }
   .doctype { font-size: 8pt; letter-spacing: .14em; text-transform: uppercase;
@@ -185,7 +181,7 @@ export function reportHtml(
 </style></head>
 <body>
   <header class="masthead">
-    <div class="brand"><span class="mark">${LOGO}</span><span class="name">DOMONO</span>
+    <div class="brand">${logo ? `<img class="logo" src="${logo}" alt="DOMONO">` : '<b>DOMONO</b>'}
       <span class="product">Incident Reports</span></div>
     <span class="doctype">Incident report</span>
   </header>
@@ -264,7 +260,8 @@ async function renderPdf(html: string): Promise<Buffer> {
 export async function exportPdf(
   parent: BrowserWindow | null,
   req: PdfRequest,
-  backend: BackendInfo
+  backend: BackendInfo,
+  logoPath: string
 ): Promise<string | null> {
   const opts: Electron.SaveDialogOptions = {
     title: 'Export report as PDF',
@@ -278,7 +275,10 @@ export async function exportPdf(
     ? await dialog.showSaveDialog(parent, opts)
     : await dialog.showSaveDialog(opts)
   if (canceled || !filePath) return null
-  await writeFile(filePath, await renderPdf(reportHtml(req, await loadFrames(req, backend))))
+  await writeFile(
+    filePath,
+    await renderPdf(reportHtml(req, await loadFrames(req, backend), await loadLogo(logoPath)))
+  )
   lastExport = filePath
   return filePath
 }

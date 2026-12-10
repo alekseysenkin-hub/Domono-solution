@@ -4,6 +4,7 @@ import SettingsDialog from './components/SettingsDialog'
 import Recordings from './screens/Recordings'
 import RecordingScreen from './screens/RecordingScreen'
 import type { BackendSettings } from './types'
+import logo from '../../../resources/logo.png'
 
 type View = { name: 'recordings' } | { name: 'recording'; id: string }
 
@@ -24,27 +25,7 @@ function App(): React.JSX.Element {
       <header className="app__header">
         <div className="app__header-inner">
           <h1 className="brand">
-            <span className="brand__mark" aria-hidden="true">
-              <svg viewBox="0 0 24 24" width="20" height="20">
-                <path
-                  d="M12 2.5 4.5 5.5v6c0 4.7 3.2 8.6 7.5 10 4.3-1.4 7.5-5.3 7.5-10v-6z"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.8"
-                  strokeLinejoin="round"
-                />
-                <circle
-                  cx="12"
-                  cy="11.5"
-                  r="3.6"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.8"
-                />
-                <circle cx="12" cy="11.5" r="1.3" fill="currentColor" />
-              </svg>
-            </span>
-            <span className="brand__name">DOMONO</span>
+            <img className="brand__logo" src={logo} alt="DOMONO" width={61} height={36} />
             <span className="brand__product">Incident Reports</span>
           </h1>
           <button className="btn btn--ghost" onClick={() => setSettingsOpen(true)}>

@@ -111,28 +111,21 @@ code {
 .brand {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 14px;
   font-size: 18px;
   line-height: 1;
 }
 
-.brand__mark {
-  display: grid;
-  place-items: center;
-  width: 36px;
+/* White letters on a transparent background (scripts/make-icons.py). */
+.brand__logo {
+  display: block;
+  width: auto;
   height: 36px;
-  border-radius: var(--radius);
-  background: rgb(255 255 255 / 12%);
-  border: 1px solid rgb(255 255 255 / 22%);
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / 15%);
-}
-
-.brand__name {
-  font-weight: 700;
-  letter-spacing: 0.22em;
+  filter: drop-shadow(0 1px 2px rgb(0 0 0 / 25%));
 }
 
 .brand__product {
+  font-size: 19px;
   font-weight: 300;
   color: rgb(255 255 255 / 82%);
   padding-left: 12px;
