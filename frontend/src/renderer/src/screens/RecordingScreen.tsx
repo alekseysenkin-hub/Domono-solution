@@ -99,7 +99,7 @@ export default function RecordingScreen({ id, onBack }: Props): React.JSX.Elemen
           ← Recordings
         </button>
         <h2 className="toolbar__title">{rec?.original_name ?? 'Recording'}</h2>
-        {rec && <span className="muted">{formatDuration(rec.duration_s)}</span>}
+        {rec && <span className="chip">{formatDuration(rec.duration_s)}</span>}
       </div>
 
       {error && <div className="alert alert--error">{error}</div>}

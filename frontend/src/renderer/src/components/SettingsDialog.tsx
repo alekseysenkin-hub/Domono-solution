@@ -77,112 +77,112 @@ export default function SettingsDialog({ onClose }: Props): React.JSX.Element {
         onMouseDown={(e) => e.stopPropagation()}
       >
         <h2 id="settings-title">Settings</h2>
-
-        <h3>OpenAI API key</h3>
-        <p className="muted">
-          Used to transcribe the audio, analyze the video and generate reports. Only the audio track
-          and, with video analysis on, still frames of the video are sent to OpenAI, over an
-          encrypted connection; the video itself is never uploaded. The key is stored encrypted for
-          your Windows account.
-        </p>
-        <p>
-          Current key:{' '}
-          {status === null ? (
-            '…'
-          ) : status.hasKey ? (
-            <code>sk-…{status.hint}</code>
-          ) : (
-            <em>not set</em>
-          )}
-        </p>
-        <form
-          className="form-row"
-          onSubmit={(e) => {
-            e.preventDefault()
-            if (key.trim()) save(key)
-          }}
-        >
-          <input
-            className="input"
-            type="password"
-            autoComplete="off"
-            spellCheck={false}
-            placeholder="sk-..."
-            aria-label="OpenAI API key"
-            value={key}
-            onChange={(e) => setKey(e.target.value)}
-          />
-          <button className="btn btn--primary" type="submit" disabled={saving || !key.trim()}>
-            Save key
-          </button>
-          {status?.hasKey && (
-            <button className="btn" type="button" disabled={saving} onClick={() => save(null)}>
-              Remove
+        <div className="modal__body">
+          <h3>OpenAI API key</h3>
+          <p className="muted">
+            Used to transcribe the audio, analyze the video and generate reports. Only the audio
+            track and, with video analysis on, still frames of the video are sent to OpenAI, over an
+            encrypted connection; the video itself is never uploaded. The key is stored encrypted
+            for your Windows account.
+          </p>
+          <p>
+            Current key:{' '}
+            {status === null ? (
+              '…'
+            ) : status.hasKey ? (
+              <code>sk-…{status.hint}</code>
+            ) : (
+              <em>not set</em>
+            )}
+          </p>
+          <form
+            className="form-row"
+            onSubmit={(e) => {
+              e.preventDefault()
+              if (key.trim()) save(key)
+            }}
+          >
+            <input
+              className="input"
+              type="password"
+              autoComplete="off"
+              spellCheck={false}
+              placeholder="sk-..."
+              aria-label="OpenAI API key"
+              value={key}
+              onChange={(e) => setKey(e.target.value)}
+            />
+            <button className="btn btn--primary" type="submit" disabled={saving || !key.trim()}>
+              Save key
             </button>
-          )}
-        </form>
-        {status && !status.canEncrypt && (
-          <p className="error-text">Secure storage is unavailable, so a key cannot be saved.</p>
-        )}
-        {error && <p className="error-text">{error}</p>}
-
-        <h3>Video analysis</h3>
-        {prefs && backend ? (
-          <>
-            <label className="check">
-              <input
-                type="checkbox"
-                checked={prefs.video_analysis_enabled}
-                onChange={(e) => setPref({ video_analysis_enabled: e.target.checked })}
-              />
-              Add key video highlights to reports (sends still frames of the video to OpenAI)
-            </label>
-            <p className="muted hint">
-              About one frame every 5 seconds, reduced to 768 pixels, and fewer where nothing
-              changes. Turn this off to send audio only.
-            </p>
-
-            <h3>Models</h3>
-            <ModelSelect
-              label="Transcription"
-              value={prefs.transcription_model}
-              options={backend.models.transcription}
-              onChange={(v) => setPref({ transcription_model: v })}
-            />
-            <ModelSelect
-              label="Report"
-              value={prefs.report_model}
-              options={backend.models.report}
-              onChange={(v) => setPref({ report_model: v })}
-            />
-            <ModelSelect
-              label="Video analysis"
-              value={prefs.video_model}
-              options={backend.models.video}
-              onChange={(v) => setPref({ video_model: v })}
-            />
-            <div className="form-row">
-              <button
-                className="btn btn--primary"
-                disabled={!prefsDirty || prefsState === 'saving'}
-                onClick={savePrefs}
-              >
-                Save settings
+            {status?.hasKey && (
+              <button className="btn" type="button" disabled={saving} onClick={() => save(null)}>
+                Remove
               </button>
-              <span className="muted">
-                {prefsState === 'saved'
-                  ? 'Saved. Applies to recordings processed from now on.'
-                  : prefsDirty
-                    ? 'Unsaved changes'
-                    : ''}
-              </span>
-            </div>
-          </>
-        ) : (
-          !prefsError && <p className="muted">Loading…</p>
-        )}
-        {prefsError && <p className="error-text">{prefsError}</p>}
+            )}
+          </form>
+          {status && !status.canEncrypt && (
+            <p className="error-text">Secure storage is unavailable, so a key cannot be saved.</p>
+          )}
+          {error && <p className="error-text">{error}</p>}
 
+          <h3>Video analysis</h3>
+          {prefs && backend ? (
+            <>
+              <label className="check">
+                <input
+                  type="checkbox"
+                  checked={prefs.video_analysis_enabled}
+                  onChange={(e) => setPref({ video_analysis_enabled: e.target.checked })}
+                />
+                Add key video highlights to reports (sends still frames of the video to OpenAI)
+              </label>
+              <p className="muted hint">
+                About one frame every 5 seconds, reduced to 768 pixels, and fewer where nothing
+                changes. Turn this off to send audio only.
+              </p>
+
+              <h3>Models</h3>
+              <ModelSelect
+                label="Transcription"
+                value={prefs.transcription_model}
+                options={backend.models.transcription}
+                onChange={(v) => setPref({ transcription_model: v })}
+              />
+              <ModelSelect
+                label="Report"
+                value={prefs.report_model}
+                options={backend.models.report}
+                onChange={(v) => setPref({ report_model: v })}
+              />
+              <ModelSelect
+                label="Video analysis"
+                value={prefs.video_model}
+                options={backend.models.video}
+                onChange={(v) => setPref({ video_model: v })}
+              />
+              <div className="form-row">
+                <button
+                  className="btn btn--primary"
+                  disabled={!prefsDirty || prefsState === 'saving'}
+                  onClick={savePrefs}
+                >
+                  Save settings
+                </button>
+                <span className="muted">
+                  {prefsState === 'saved'
+                    ? 'Saved. Applies to recordings processed from now on.'
+                    : prefsDirty
+                      ? 'Unsaved changes'
+                      : ''}
+                </span>
+              </div>
+            </>
+          ) : (
+            !prefsError && <p className="muted">Loading…</p>
+          )}
+          {prefsError && <p className="error-text">{prefsError}</p>}
+        </div>
         <div className="modal__footer">
           <button className="btn" onClick={() => onClose(changed)}>
             Close

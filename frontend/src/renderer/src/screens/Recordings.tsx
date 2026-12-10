@@ -88,7 +88,19 @@ export default function Recordings({ onOpen }: Props): React.JSX.Element {
         onDragLeave={() => setDragOver(false)}
         onDrop={onDrop}
       >
-        <p>Drag recordings from the camera drive here</p>
+        <span className="dropzone__icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="26" height="26">
+            <path
+              d="M12 15V4m0 0L7.5 8.5M12 4l4.5 4.5M4 14v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.8"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
+        </span>
+        <p className="dropzone__title">Drag recordings from the camera drive here</p>
         <p className="muted">or</p>
         <button
           className="btn btn--primary"
@@ -109,9 +121,12 @@ export default function Recordings({ onOpen }: Props): React.JSX.Element {
         </div>
       )}
 
-      <h2>Recordings</h2>
+      <h2 className="section-title">
+        Recordings
+        {recordings.length > 0 && <span className="count">{recordings.length}</span>}
+      </h2>
       {recordings.length === 0 ? (
-        <p className="muted">No recordings imported yet.</p>
+        <p className="muted empty">No recordings imported yet.</p>
       ) : (
         <table className="table">
           <thead>
@@ -157,7 +172,7 @@ export default function Recordings({ onOpen }: Props): React.JSX.Element {
                       Retry
                     </button>
                   )}
-                  <button className="btn btn--link" onClick={() => onDelete(rec)}>
+                  <button className="btn btn--link btn--danger" onClick={() => onDelete(rec)}>
                     Delete
                   </button>
                 </td>
