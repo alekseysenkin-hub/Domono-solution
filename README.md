@@ -1,0 +1,376 @@
+# DOMONO Incident Reports
+
+A prototype Windows desktop app for DOMONO body-worn camera recordings. Security staff import a
+recording from the camera (mounted over USB as a drive). The app transcribes the audio, picks and
+describes key moments in the video, and drafts a structured incident report. Staff review and edit
+the report, then export it to PDF.
+
+The app is an Electron shell with a React UI and a local Python (FastAPI) backend. Everything is
+stored on the user's machine. Speech-to-text, the language model and video analysis are provided
+by the OpenAI API, behind internal interfaces so another provider can be swapped in.
+
+- [Using the app](#using-the-app)
+- [What is sent to the cloud](#what-is-sent-to-the-cloud)
+- [Processing workflow](#processing-workflow)
+  - [Import](#1-import)
+  - [Audio: transcription](#2-audio-transcription)
+  - [Video: key highlights](#3-video-key-highlights)
+  - [Report generation](#4-report-generation)
+  - [Editing and PDF export](#5-editing-and-pdf-export)
+- [Edge cases](#edge-cases)
+- [Settings and models](#settings-and-models)
+- [Development](#development)
+- [Building the Windows installer](#building-the-windows-installer)
+- [Repository layout](#repository-layout)
+
+## Using the app
+
+1. Install with `domono-incident-reports-1.0.0-setup.exe`. It is a per-user install that does
+   not need admin rights. The installer is unsigned, so Windows SmartScreen asks for
+   confirmation.
+2. Open **Settings**, enter an OpenAI API key, and choose the models if the defaults don't suit.
+3. Drag video files onto the window, or click **Browse…**. Files can come straight from the
+   mounted camera drive.
+4. Each recording goes through *Importing → Extracting audio → Transcribing → Analyzing video →
+   Generating report → Ready*. Progress is shown in the list.
+5. **Open** a recording. It has three tabs:
+   - **Report:** the editable draft, including Key video highlights.
+   - **Transcript:** time-stamped lines; clicking a time plays the video from there.
+   - **Video:** the player and the highlight thumbnails.
+6. Edit the report, click **Save** (or press Ctrl+S), then **Export PDF**.
+
+The report is an AI-generated draft and the app says so on screen and in the PDF. It must be
+reviewed against the recording before it is used.
+
+## What is sent to the cloud
+
+| Data | Sent to OpenAI? |
+| --- | --- |
+| The video file / video stream | **Never** |
+| Audio track | Yes: mono 16 kHz MP3 pieces, for transcription |
+| Still frames from the video | Only while **Video analysis** is on (the default): JPEGs of at most 768 px, about one frame every 5 s at most |
+| Transcript text, frame descriptions | Yes, to the report model |
+| Reports, edits, PDFs | No, they stay on the machine |
+
+All requests use HTTPS. Turning **Video analysis** off in Settings means no frame ever leaves the
+machine, and reports have no video highlights. Sending frames goes beyond the original SOW
+wording ("only the audio is sent"), so it was made a switch.
+
+The OpenAI API does not train on API data by default. For zero data retention or US data
+residency, configure the OpenAI project/organization. A US endpoint can be set with
+`DOMONO_OPENAI_BASE_URL`.
+
+## Processing workflow
+
+All processing runs in the local backend as one background job per recording. The job state is
+saved in `meta.json`, and every intermediate result is a file in the recording's folder:
+
+```
+%APPDATA%\DomonoReports\                 (~/.local/share/DomonoReports on Linux)
+  settings.json                          models and the video analysis switch
+  recordings\<id>\
+    meta.json                            name, duration, has_audio/has_video, status, progress, error
+    video.<ext>                          copy of the imported file
+    transcript.json                      speech-to-text result
+    video.json                           video analysis result (highlights)
+    highlights\h001.jpg ...              frames used in the report
+    report.json                          the report, including the user's edits
+    audio\, frames\                      temporary; deleted after every run
+```
+
+```
+            ┌─ extract audio ─> transcribe pieces (≤4 in parallel) ─> transcript.json ─┐
+import ─────┤                                                                          ├─> analyze frames ─> video.json ─> draft report ─> report.json
+            └─ sample frames (10-min parts, ≤4 in parallel) ───────────────────────────┘    (vision model, uses the transcript as context)
+```
+
+Frame sampling is CPU work and transcription is network work, so both run at the same time.
+Analysis of the frames starts once both are done, because the transcript gives the vision model
+context.
+
+### 1. Import
+
+- `ffprobe` checks the file synchronously, before anything is copied. It must be a readable
+  media file with an audio track, or with a video track when Video analysis is on.
+- The file is copied into the recording folder through a `.part` file. Progress is reported
+  while it copies, and the file is renamed only when the copy is complete.
+- Once the copy is done, processing starts automatically.
+
+### 2. Audio: transcription
+
+1. **Extraction:** ffmpeg takes only the first audio track (`-map 0:a:0 -vn`) and converts it to
+   mono 16 kHz 32 kbps MP3. The video stream is dropped at this step.
+2. **Splitting** depends on what the transcription model returns:
+
+   | Model type | Example | How audio is split | Timestamps |
+   | --- | --- | --- | --- |
+   | Segment timestamps | `whisper-1` (default) | 10-minute pieces (~2.4 MB, well under OpenAI's 25 MB limit) | Exact, per segment |
+   | Diarized segments | `gpt-4o-transcribe-diarize` | 10-minute pieces | Exact, with speaker labels ("Speaker A") |
+   | Text only | `gpt-transcribe` | ~30 s pieces **cut at pauses** (an ffmpeg `silencedetect` pass), never longer than 45 s | Approximate: each piece is one line timed by where it starts |
+
+   Cutting at pauses keeps words from being split between two pieces. When there is no pause
+   within reach, the cut falls at 30 s.
+3. **Transcription:** pieces are sent in parallel, at most 4 requests at a time across the
+   whole app. Each segment's time is shifted by its piece's start, so times refer to the whole
+   recording. The result is saved to `transcript.json`. For text-only models,
+   `approximate_times` is set and the Transcript tab shows a note.
+
+### 3. Video: key highlights
+
+**Frame sampling.** Sending every frame is far too expensive (a 4-hour recording at 30 fps has
+432,000 frames), so the app keeps only frames that show something new:
+
+1. The timeline is split into **10-minute parts**. One ffmpeg process per part runs, up to 4 at
+   a time (and at most half the CPU cores).
+2. Each part goes through this filter chain:
+   - `fps=2`: look at 2 frames per second.
+   - `scale`: reduce the longest side to **768 px**. Smaller videos are never enlarged.
+   - `mpdecimate`: **skip what doesn't change.** A frame is dropped when it looks like the last
+     kept frame. Camera noise and compression flicker don't count as change; real movement
+     does. When nothing changes, a heartbeat frame is still kept every **30 s**.
+   - `select`: keep at most **one frame per 5 s**. A hard cut (ffmpeg scene score > 0.3) is
+     kept already 1 s after the previous frame.
+3. **Fast path:** if the video has a keyframe at least every 2.5 s, which is typical for
+   cameras, only keyframes are decoded (`-skip_frame nokey`). This is about 4× faster with the
+   same result at a 5 s interval. Keyframes are about 1 s apart, so a fast pan between two of
+   them can look like a cut; in this mode the cut threshold is raised to 0.5.
+
+These settings were chosen by measurement. `backend/scripts/frame_sampling_experiment.py`
+compares settings on generated clips (a still noisy scene with one brief event, constant motion,
+a camera pan, hard cuts, a 20-minute 1080p clip) and on real files. Findings:
+
+- ffmpeg's `scene` score cannot tell "nothing happens" from "the camera is panning": pans
+  scored only 0.003 to 0.03. It is used only to catch cuts.
+- `mpdecimate`'s default sensitivity let camera noise through on small videos, so the
+  threshold was raised (`still_hi` 64×20). Real movement still passed at every level tested.
+- Running parts in parallel speeds up keyframe-only decoding a lot (220× → 460× realtime on the
+  dev machine) but barely changes full decoding, which ffmpeg already multi-threads (about 50×).
+- On the dev machine, sampling a 4-hour recording takes about 1 minute with keyframes and about
+  5 minutes with full decoding. A typical office PC will be slower.
+- The upper bound is about 2,880 frames for 4 hours; scenes with little change produce far
+  fewer.
+
+**Analysis.**
+
+1. Frames go to the vision model (default `gpt-6-luna`) in chronological batches of up to 40,
+   at most 4 requests at a time. Each image is labelled `Frame N at H:MM:SS`. The transcript
+   lines from 30 s before to 30 s after the batch are sent with it as context.
+2. The model answers with Structured Outputs (a strict JSON schema). For each moment it picks,
+   it gives the **frame number**, an importance from 1 to 5, and a factual description.
+   - It refers to frames by number, never by time, so it cannot invent a timestamp.
+   - The prompt forbids guessing identities, names, age or ethnicity, and asks it to say when
+     an image is unclear.
+3. **Selection** is local and deterministic. The app keeps about **one highlight per 5 minutes
+   (at least 4, at most 24)**, the most important first, keeping chosen frames apart (20 s, or
+   less for short clips). The result is sorted by time.
+4. The chosen frames are copied to `highlights/`, and `video.json` is written. The other frames
+   are deleted.
+
+### 4. Report generation
+
+- The report model reads the transcript lines (`[H:MM:SS] text`, with `Speaker X:` when
+  available). The highlights are mixed in, in time order, as `[H:MM:SS] (video) description`
+  lines, so the summary can draw on what was seen as well as what was said.
+- Recordings longer than 15 minutes are drafted in **15-minute windows** in parallel. One merge
+  call then combines the drafts: it de-duplicates events and participants and writes one
+  summary. A short recording takes a single call.
+- The model returns Structured Outputs with three fields: `incident_summary`, `key_events` (with
+  `H:MM:SS` times copied from the markers) and `participants`.
+- These parts are added locally, never by the LLM:
+  - `transcript_text` is built from the transcript.
+  - `video_highlights` comes from the analysis step.
+
+The report sections are:
+
+1. Incident summary
+2. Key events (with times)
+3. Key video highlights (frame, time, description)
+4. Participants
+5. Full transcript
+
+### 5. Editing and PDF export
+
+- Everything in the report is editable:
+  - summary text
+  - key events: add, remove, reorder, sort by time; times are validated as `H:MM:SS` or `M:SS`
+  - participants
+  - the report's copy of the transcript
+- Video highlights can be re-described or removed, but their time and image cannot be changed.
+  A removed highlight's image is deleted when the report is saved.
+- `transcript.json` is never changed by edits.
+- **Export PDF** saves unsaved edits first. The Electron main process then renders a US Letter
+  PDF with page numbers and a sign-off block, with the highlight images embedded. Every value
+  is HTML-escaped. The PDF is rendered in a hidden, sandboxed window with JavaScript disabled
+  and no network access.
+
+## Edge cases
+
+### Import
+
+| Situation | What happens |
+| --- | --- |
+| Path doesn't exist / file isn't media | Rejected at once: "File not found" / "Not a readable media file". Nothing is created. |
+| Video with **no audio track** | Accepted if Video analysis is on: there is no transcription step, the transcript is empty ("This recording has no audio track"), and the report is drafted from the video highlights. With Video analysis off, it is rejected with a hint to turn it on. |
+| Audio-only file (no video track) | Accepted. No frames are sampled, the report has no highlights, and the Video tab says there is no video track. |
+| Neither audio nor video | Rejected. |
+| Recording deleted while it is being copied | The copy stops, and the partial file and folder are removed. |
+| Copy fails (disk full, drive unplugged) | The recording is marked **Failed** with "Copy failed: …". It must be deleted and imported again; Retry refuses a recording whose video wasn't copied completely. |
+
+### Transcription
+
+| Situation | What happens |
+| --- | --- |
+| No API key | The job fails before any work, with "No OpenAI API key is set. Add it in Settings, then click Retry." |
+| Wrong key | "OpenAI rejected the API key. Check it in Settings, then click Retry." |
+| No internet / timeout | The SDK retries connection errors, timeouts, 429 and 5xx responses up to 4 times with backoff (10-minute request timeout). After that: "Could not reach OpenAI. Check the internet connection, then click Retry." |
+| Rate limit or quota | "OpenAI rate limit or quota exceeded: …" |
+| One piece fails | The other pieces are cancelled and the recording fails with that error. Nothing is saved, so a Retry transcribes again. |
+| Silence / no speech | An empty transcript. If there are no highlights either, the report says no speech was detected and the LLM is **not** called. |
+| Very long recording (up to 4 h) | 24 pieces of 10 min (or ~480 pieces of ~30 s for text-only models), transcribed 4 at a time. |
+| No pause within 45 s (text-only models) | The piece is cut at 30 s. |
+| Model without timestamps | Times are approximate (within ~30 s), and the Transcript tab says so. |
+
+### Video analysis
+
+| Situation | What happens |
+| --- | --- |
+| Video analysis switched off | No frames are sampled or sent. The highlights section says there are none. Turning it on later applies to recordings imported or retried from then on; a **Ready** recording is not reprocessed. |
+| Static scene (camera on a table) | Only a heartbeat frame every 30 s, plus the moment anything changes. |
+| Camera moving all the time | One frame every 5 s. Only hard cuts can add frames in between (at most one per second). |
+| Low light, sensor noise | Ignored by the change detection, so noise doesn't cause extra frames. |
+| Sudden change (lights on, camera uncovered) | Caught within about 1 s. |
+| Video smaller than 768 px | Used at its own size, never enlarged. |
+| Last part shorter than 30 s | Merged into the previous part. |
+| Unknown or zero duration | Sampled as one part, without a length limit. |
+| Model returns a frame number that doesn't exist, or an empty description | That item is ignored. |
+| Model refuses, the answer is cut off, or the content filter blocks it | The recording fails with a clear message ("declined", "cut off", "content filter"). The transcript is kept, so Retry repeats only the video step. |
+| No frames could be sampled | The report has no highlights; this is not an error. |
+| Transcription fails while frames are being sampled | ffmpeg is stopped before temporary files are deleted. |
+
+### Report generation
+
+| Situation | What happens |
+| --- | --- |
+| No speech and no highlights | A fixed "no speech was detected" summary; no LLM call. |
+| No speech but highlights exist | The report is drafted from the `(video)` lines. |
+| A window draft fails | The other windows are cancelled. The recording fails, keeping `transcript.json` and `video.json`, so Retry only redrafts the report. |
+| Video and audio disagree (wrong file pairing, for example) | The model is told to use only what is said and shown; it may note the inconsistency in the summary. |
+
+### Jobs, retry and storage
+
+| Situation | What happens |
+| --- | --- |
+| **Retry** on a failed recording | Resumes at the first missing step: transcription if there is no `transcript.json`, then video analysis if there is no `video.json` (and the switch is on), then the report. Steps already done are never paid for twice. |
+| Retry on a **Ready** recording | Refused, so the user's edits are not overwritten. |
+| Retry while a job is running | Refused (409). Double clicks cannot start two jobs. |
+| App closed or crashed mid-job | On the next start the recording is marked **Failed: Interrupted**, and Retry resumes as above. The backend exits by itself when the app dies, so there are no orphaned processes. |
+| Recording deleted mid-job | The job notices, stops ffmpeg or skips the remaining requests, and removes the folder. On Windows, files still open are removed once they are closed. |
+| Several recordings imported at once | They share the global limits: 4 transcription requests, 4 LLM/vision requests, and the decoding slots. The app's load doesn't grow with the number of imports. |
+| Settings changed during a job | The running job keeps the models it started with; the change applies to the next run. |
+
+### Playback and PDF
+
+| Situation | What happens |
+| --- | --- |
+| Codec the built-in player can't decode (for example HEVC without hardware support) | The Video tab offers **Open in the default video player**. |
+| Seeking | The backend serves the video with HTTP range requests. |
+| Highlight image missing at PDF time | The PDF shows "Image unavailable" in its place. |
+| Unsaved edits when exporting | They are saved first. A validation error (bad event time) stops the export. |
+| Text with HTML or special characters | Escaped in the PDF. |
+
+## Settings and models
+
+Settings are stored per Windows user. The API key is encrypted with Windows DPAPI through
+Electron `safeStorage`, in the app's user data folder. It is given to the backend in memory only,
+and the UI can never read it back.
+
+| Setting | Default | Options in the list (any other model id can be typed in) |
+| --- | --- | --- |
+| Transcription model | `whisper-1` | `whisper-1`, `gpt-transcribe`, `gpt-4o-transcribe-diarize` |
+| Report model | `gpt-5.4-mini` | `gpt-5.4-mini`, `gpt-6-luna`, `gpt-6-sol` |
+| Video analysis model | `gpt-6-luna` | `gpt-6-luna`, `gpt-6-sol`, `gpt-5.4-mini` |
+| Video analysis | On | On / off |
+
+> **Model deprecation:** OpenAI shuts down `whisper-1`, `gpt-4o-transcribe`,
+> `gpt-4o-mini-transcribe` and `gpt-4o-transcribe-diarize` on **2027-02-26**. Its recommended
+> `gpt-transcribe` returns no timestamps, so with it the transcript times are approximate (see
+> [Audio](#2-audio-transcription)).
+
+Report and video models must support Structured Outputs. Video models must also accept image
+input.
+
+Environment variables set the defaults. Values saved in Settings take precedence.
+
+| Variable | Purpose |
+| --- | --- |
+| `DOMONO_AI_PROVIDER` | `openai` (default) or `fake`: offline demo mode with placeholder results and no network |
+| `DOMONO_OPENAI_BASE_URL` | Alternative endpoint, for example a US data-residency URL or a local mock |
+| `DOMONO_TRANSCRIPTION_MODEL`, `DOMONO_REPORT_MODEL`, `DOMONO_VIDEO_MODEL` | Default models |
+| `DOMONO_VIDEO_ANALYSIS` | `0` turns video analysis off by default |
+| `DOMONO_VIDEO_DETAIL` | Image `detail` sent to the vision model (default `high`) |
+
+## Development
+
+Requirements: Python 3.12 with [uv](https://docs.astral.sh/uv/), Node.js 22+, and ffmpeg/ffprobe
+on `PATH`.
+
+```bash
+# Backend
+cd backend
+uv sync                 # creates backend/.venv, which the Electron dev build runs
+uv run pytest           # tests; `-m live` runs the opt-in tests against the real OpenAI API
+uv run ruff check . && uv run ruff format .
+
+# Frontend (also starts the backend)
+cd frontend
+npm install
+npm run dev
+npm run typecheck && npm run lint
+```
+
+- To try the app without a key, run `DOMONO_AI_PROVIDER=fake npm run dev`.
+- Tests generate their media with ffmpeg and use the fake AI provider. A mocked HTTP transport
+  exercises the real OpenAI SDK code.
+- Warnings are treated as errors.
+- To re-run the frame sampling measurements:
+
+  ```bash
+  cd backend && PYTHONPATH=. uv run python scripts/frame_sampling_experiment.py [video ...]
+  ```
+
+## Building the Windows installer
+
+The installer is built on Linux:
+
+```bash
+scripts/build-win.sh            # or: cd frontend && npm run build:win
+```
+
+- **Output:** `frontend/dist/domono-incident-reports-1.0.0-setup.exe`.
+- **What the script bundles:**
+  - the Windows embeddable Python 3.12 with `win_amd64` wheels, instead of a frozen executable
+  - ffmpeg 7.1.1 (gyan.dev "essentials" build, GPL)
+  - the Electron app, packaged as NSIS by electron-builder
+- **Requirements:** Wine with 32-bit support, used for the NSIS uninstaller step:
+  `sudo dpkg --add-architecture i386 && sudo apt install wine32:i386`.
+- **Downloads** are pinned by SHA-256 and cached in `build/cache`.
+
+See `CLAUDE.md` for more build and testing details.
+
+## Repository layout
+
+```
+backend/                 Python FastAPI backend
+  app/api.py             HTTP routes
+  app/pipeline.py        the processing job: audio ‖ frames → transcript → highlights → report
+  app/media.py           ffmpeg: probe, audio extraction, pause cutting, frame sampling
+  app/video.py           batching, highlight selection (provider-agnostic)
+  app/report.py          windowing, merge, report model and edits (provider-agnostic)
+  app/ai/                provider interfaces; OpenAI and offline fake implementations; prompts
+  scripts/               frame sampling experiment
+  tests/
+frontend/                Electron + React (electron-vite)
+  src/main/              backend process, API key storage, PDF export
+  src/renderer/          the UI: recordings list, report editor, transcript, video player
+scripts/build-win.sh     Linux → Windows installer build
+```
