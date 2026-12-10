@@ -4,13 +4,14 @@ import asyncio
 from pathlib import Path
 
 from .. import media
-from .interfaces import KeyEvent, Participant, ReportDraft, Segment
+from .interfaces import FrameRef, HighlightDraft, KeyEvent, Participant, ReportDraft, Segment
 
 SEGMENT_SECONDS = 5.0
 
 
 class FakeTranscriber:
     name = "fake"
+    timestamps = True
 
     async def transcribe(self, audio: Path) -> list[Segment]:
         duration = (await asyncio.to_thread(media.probe, audio)).duration_s
@@ -50,3 +51,21 @@ class FakeReportGenerator:
             key_events=[e for p in partials for e in p.key_events],
             participants=partials[0].participants,
         )
+
+
+class FakeVideoAnalyzer:
+    """Marks every fourth frame (at least one per batch) as a highlight, without any AI."""
+
+    name = "fake"
+
+    async def analyze(
+        self, frames: list[FrameRef], context: str, part: int, parts: int
+    ) -> list[HighlightDraft]:
+        return [
+            HighlightDraft(
+                frame=f.index,
+                importance=1 + f.index % 5,
+                description=f"[Demo highlight, no AI was used] Camera frame at {f.time}.",
+            )
+            for f in frames[::4]
+        ]

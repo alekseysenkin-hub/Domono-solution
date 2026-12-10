@@ -41,10 +41,17 @@ def test_import_rejects_non_media_file(client: TestClient, tmp_path):
     assert "readable media" in r.json()["detail"]
 
 
-def test_import_rejects_video_without_audio(client: TestClient, video_without_audio):
-    r = client.post("/recordings", json={"path": str(video_without_audio)})
-    assert r.status_code == 400
-    assert "no audio" in r.json()["detail"]
+def test_video_without_audio_needs_video_analysis(tmp_path, video_without_audio):
+    with make_client(tmp_path / "data", video_analysis_enabled=False) as c:
+        r = c.post("/recordings", json={"path": str(video_without_audio)})
+        assert r.status_code == 400
+        assert "no audio" in r.json()["detail"]
+        assert "Video analysis" in r.json()["detail"]
+    with make_client(tmp_path / "data2") as c:
+        r = c.post("/recordings", json={"path": str(video_without_audio)})
+        assert r.status_code == 201
+        assert r.json()["has_audio"] is False
+        assert r.json()["has_video"] is True
 
 
 def test_delete_removes_folder(client: TestClient, video_with_audio, tmp_path):

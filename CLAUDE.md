@@ -33,12 +33,13 @@ Frontend (`frontend/`, electron-vite + React + TS):
 - `backend/app/storage.py` `Store` is the only way to read or change recordings. Its in-memory state is authoritative and thread-safe, and `meta.json` is written atomically to mirror it. `update(..., persist=False)` is for high-frequency progress updates.
 - `Store.update()` returns `None` once a recording has been deleted. Background jobs must check for this and stop; see `importer._copy_with_progress`.
 - On startup, recordings left in an active status (`ACTIVE_STATUSES`) are marked `failed` as "Interrupted". New pipeline statuses must be added to both `ACTIVE_STATUSES` and the frontend's `ACTIVE` list in `types.ts`.
-- `POST /recordings {path}` validates the file with ffprobe synchronously (it must be readable and have an audio track), then copies it in a background task. The backend reads the file straight from disk; the video is never uploaded over HTTP.
+- `POST /recordings {path}` validates the file with ffprobe synchronously, then copies it in a background task. The file must be readable and have an audio track; a video with no audio is also accepted when Video analysis is on (`has_audio`/`has_video` in `meta.json`). The backend reads the file straight from disk; the video is never uploaded over HTTP.
 - Background tasks are started with `api._spawn`, which keeps a reference so the task isn't garbage-collected mid-flight.
-- After a successful import, the same task runs `pipeline.Pipeline.run`. It moves the recording through `extracting` → `transcribing` → `transcribed` → `generating` → `ready`, or to `failed`. Every status except `ready` and `failed` means a job is running, so a restart marks it interrupted.
-- `POST /recordings/{id}/process` is the UI's Retry button. It is allowed only for `failed` recordings. It resumes from `transcript.json` when one exists, so a failed report step doesn't pay for transcription again. It refuses `ready` recordings, because re-running would overwrite the report and the user's edits.
+- After a successful import, the same task runs `pipeline.Pipeline.run`. It moves the recording through `extracting` → `transcribing` → `transcribed` → `analyzing` → `generating` → `ready`, or to `failed`. Frame sampling for video analysis starts as a background task at the beginning of the job, in parallel with audio extraction and STT; `analyzing` waits for it and then runs the vision requests. Every status except `ready` and `failed` means a job is running, so a restart marks it interrupted.
+- `POST /recordings/{id}/process` is the UI's Retry button. It is allowed only for `failed` recordings. It resumes from `transcript.json` and `video.json` when they exist, so a failed later step doesn't pay for earlier ones again (`Pipeline.first_status`). It refuses `ready` recordings, because re-running would overwrite the report and the user's edits.
 - `media.extract_audio` takes only the first audio track (`-map 0:a:0 -vn`) as mono 16 kHz 32 kbps MP3. It splits that into `chunk_seconds` parts (10 min each) and uses ffmpeg's segment list for each chunk's start time.
 - Chunks are transcribed in parallel. A semaphore shared across the whole app caps concurrent uploads at `transcribe_concurrency`. The pipeline adds each chunk's start time to its segments' timestamps. The result is written to `transcript.json`, and the `audio/` folder is deleted after every run.
+- Transcription models without timestamps (`gpt-transcribe`; see `ai/openai_models.timestamp_mode`) get the audio as ~30 s pieces cut at pauses (`media.extract_audio_at_pauses`, a `silencedetect` pass). Each piece becomes one segment timed by its offset, and `Transcript.approximate_times` is set.
 - Tests generate their media with ffmpeg `lavfi` sources (`tests/conftest.py`), so ffmpeg and ffprobe must be on PATH. Packaged builds instead find them through `DOMONO_FFMPEG_DIR`.
 
 ## What is being built
@@ -54,7 +55,7 @@ A **prototype** Windows desktop app for DOMONO's body-worn camera. It turns the 
   - Speech-to-Text
   - LLM processing of the transcript and report generation
   - the API the frontend calls
-- **AI provider:** OpenAI API is the current target, used for both STT and the LLM. **Transcription and report generation must sit behind internal interfaces**, so that another cloud platform or a locally hosted model can replace them without changes to the rest of the app. Do not let provider SDK calls leak outside those adapters.
+- **AI provider:** OpenAI API is the current target, used for STT, the LLM and video analysis. **Transcription, report generation and video analysis must sit behind internal interfaces**, so that another cloud platform or a locally hosted model can replace them without changes to the rest of the app. Do not let provider SDK calls leak outside those adapters.
 - **Storage:** recordings, transcripts and reports are kept in local OS file storage. There is no database or server-side storage.
 - **Packaging:** an unsigned Windows 11 x64 installer. Other operating systems are out of scope. The installer is built **on Linux**:
   - electron-builder produces the NSIS installer and uses Wine only for rcedit.
@@ -71,7 +72,9 @@ A **prototype** Windows desktop app for DOMONO's body-worn camera. It turns the 
 - These environment variables are read by `config.Settings`:
   - `DOMONO_AI_PROVIDER`: `openai` (default) or `fake`, for demos with no key.
   - `DOMONO_OPENAI_BASE_URL`: for example a US data-residency endpoint, or a local mock.
-  - `DOMONO_TRANSCRIPTION_MODEL`: default `whisper-1`. The model must return segment timestamps through `verbose_json`.
+  - `DOMONO_TRANSCRIPTION_MODEL`: default `whisper-1` (deprecated by OpenAI, shuts down 2027-02-26).
+  - `DOMONO_VIDEO_MODEL` (default `gpt-6-luna`), `DOMONO_VIDEO_ANALYSIS` (`0` turns it off), `DOMONO_VIDEO_DETAIL` (image `detail`, default `high`).
+  - These only set **defaults**: the models and the video analysis switch chosen in Settings are saved to `<data_dir>/settings.json` (`Settings.load_user_settings`, `PUT /settings`) and win over the env vars. The Settings dialog lists the models in `ai/openai_models.py`, and any other model id can be typed in.
   - Electron passes its own environment through to the backend, so these can be set when running `npm run dev`.
 - Report generation lives in `backend/app/report.py`, which is provider-agnostic:
   - The transcript is split into `report_window_seconds` windows (15 min), using each segment's start time. Windows with no speech are dropped.
@@ -82,7 +85,23 @@ A **prototype** Windows desktop app for DOMONO's body-worn camera. It turns the 
   - Prompts are in `ai/prompts.py`, so another chat provider can reuse them.
   - Event times are `H:MM:SS` strings copied from the transcript's `[H:MM:SS]` markers.
 - `DOMONO_REPORT_MODEL` sets the report model (default `gpt-5.4-mini`).
-- The tests (`tests/conftest.py`) use the `fake` provider. `tests/test_openai_adapter.py` exercises the real SDK path with an `httpx.MockTransport`.
+- `Segment.speaker` is set only by `gpt-4o-transcribe-diarize` (`diarized_json`); `transcript_lines` prints it as `Speaker A: …`.
+
+### Video analysis
+
+- **Privacy rule (changes the SOW's "audio only"):** with Video analysis on (the default), downscaled JPEG **still frames** are sent to the vision model. The video stream itself is never uploaded. With it off, no frame leaves the machine; keep both paths working (`Pipeline.wants_video`).
+- Frame sampling, `media.sample_frames`, one ffmpeg process per `video_part_seconds` (10 min) part, up to `video_decode_concurrency` at once (app-wide semaphore). The filter chain is `fps=2` → scale to ≤ 768 px (never up) → `mpdecimate` → `select`:
+  - `mpdecimate` drops frames that look like the last kept one, which is what skips "nothing happens" stretches; its `max` gives a heartbeat frame every `max_gap_s` (30 s). The ffmpeg `scene` score is **not** used for this: it is built for cut detection, and a camera pan scores only 0.003 to 0.03.
+  - `select` keeps at most one frame per `interval_s` (5 s), plus hard cuts (`scene` > 0.3) after 1 s.
+  - Defaults come from `backend/scripts/frame_sampling_experiment.py` (run with `PYTHONPATH=.`). `still_hi` is 64×20: ffmpeg's default 64×12 let sensor noise through on small videos.
+  - When key frames are at most 2.5 s apart (`media.keyframe_interval`), only key frames are decoded (`-skip_frame nokey`): about 4× faster, and parallel parts help it (220× → 460× realtime on the dev machine), while full decode is already multi-threaded (about 50× either way). A 4 h recording takes roughly 1 min (key frames) or 5 min (full decode) here. In this mode the cut threshold is 0.5, because key frames ~1 s apart make fast pans look like cuts.
+- `video.py` (provider-agnostic): frames go to `VideoAnalyzer.analyze` in chronological batches of `video_batch_frames` (40) with the transcript around them as context. The model picks frames **by their label number** (`Frame N at H:MM:SS`), never by time; invalid numbers are dropped. `select_highlights` then keeps about one per 5 min (4 to 24), spaced apart, by importance. The picked frames are copied to `highlights/`, and `video.json` records the result.
+- `VideoDraft`/`HighlightDraft` are the Structured Outputs schema (same strict rules as `ReportDraft`). Vision prompt rules are in `ai/prompts.py`: describe only what is visible, never guess identities.
+- The report prompt sees highlights as `[H:MM:SS] (video) …` lines among the speech. `Report.video_highlights` is the "Key video highlights" section. Edits may only change a highlight's description or remove it (`ReportEdit.video_highlights`, frames must already exist); removed frames are deleted on save.
+- `GET /recordings/{id}/video` (Range requests, for seeking) and `GET /recordings/{id}/frames/{name}` also accept the token as `?token=`, because `<video>`/`<img>` can't send headers (`main.MEDIA_PATH`). Only these GET routes do. Uvicorn's access log is off so the token isn't logged. The renderer CSP allows `media-src`/`img-src` `http://127.0.0.1:*`.
+- Electron's `video:openExternal` IPC opens a video the built-in player can't decode in the OS default player; the path comes from `GET /recordings/{id}/video-file`.
+- The PDF embeds highlight frames as `data:` URIs fetched by the main process (`pdf.ts` `loadFrames`), since the print window has no network or scripts.
+- The tests (`tests/conftest.py`) use the `fake` provider. `tests/test_openai_adapter.py` and `tests/test_video.py` exercise the real SDK path with an `httpx2.MockTransport`.
 - The OpenAI key is handled in `frontend/src/main/apiKey.ts`:
   - It is encrypted with Electron `safeStorage` and stored at `userData/openai-key.bin`.
   - The main process pushes it to the backend at startup and on every change (`PUT /settings/api-key`). The backend keeps it in memory only.
@@ -90,7 +109,7 @@ A **prototype** Windows desktop app for DOMONO's body-worn camera. It turns the 
 
 ### Report editing and PDF
 
-- `PUT /recordings/{id}/report` takes a `ReportEdit` (all four sections) and is allowed only when the recording is `ready`.
+- `PUT /recordings/{id}/report` takes a `ReportEdit` (all sections, including the video highlights) and is allowed only when the recording is `ready`.
   - It keeps `generated_by` and `created_at`, and sets `updated_at`.
   - Event times must match `TIME_RE` in `report.py`. The renderer's `types.ts` copies that rule, so keep the two in step.
   - `transcript.json` is never changed by edits. Corrections to the transcript live only in the report's `transcript_text`.
@@ -124,7 +143,7 @@ A **prototype** Windows desktop app for DOMONO's body-worn camera. It turns the 
 
 1. The camera mounts over USB as an ordinary drive.
 2. The user imports video by drag-and-drop or through the file picker.
-3. The audio track is extracted. **Only the audio is ever sent to the cloud, never the video stream.** Connections must be encrypted.
+3. The audio track is extracted. **Only the audio, and (with Video analysis on) downscaled still frames, are sent to the cloud, never the video stream.** Connections must be encrypted.
 4. STT produces a transcript.
 5. An LLM extracts the report.
 6. The transcript and report are saved locally.
@@ -132,7 +151,7 @@ A **prototype** Windows desktop app for DOMONO's body-worn camera. It turns the 
 
 ### Report content
 
-The report has four sections:
+The report has the four SOW sections, plus "Key video highlights" (frames with time and description) between key events and participants:
 - a brief description of the incident
 - key events with time markers
 - participants mentioned in the recording

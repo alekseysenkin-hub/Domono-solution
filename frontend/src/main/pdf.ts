@@ -2,14 +2,16 @@ import { randomBytes } from 'crypto'
 import { rm, writeFile } from 'fs/promises'
 import { join, parse } from 'path'
 import { app, BrowserWindow, dialog, shell } from 'electron'
+import type { BackendInfo } from './backend'
 
 /** What the renderer sends for export: the saved report plus recording details. */
 export interface PdfRequest {
-  recording: { original_name: string; duration_s: number; imported_at: string }
+  recording: { id: string; original_name: string; duration_s: number; imported_at: string }
   report: {
     incident_summary: string
     key_events: { time: string; description: string }[]
     participants: { name_or_role: string; description: string }[]
+    video_highlights: { time: string; description: string; frame: string }[]
     transcript_text: string
     generated_by: string
     created_at: string
@@ -35,7 +37,28 @@ function fmtDuration(seconds: number): string {
   return `${h}:${String(m).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`
 }
 
-export function reportHtml({ recording, report }: PdfRequest): string {
+const FRAME_NAME = /^[\w-]+\.jpg$/
+
+/** Highlight frames as data: URIs; the print window has no network access or scripts. */
+async function loadFrames(req: PdfRequest, backend: BackendInfo): Promise<Map<string, string>> {
+  const frames = new Map<string, string>()
+  if (!/^[0-9a-f]{12}$/.test(req.recording.id)) return frames
+  for (const h of req.report.video_highlights) {
+    if (!FRAME_NAME.test(h.frame)) continue
+    const res = await fetch(`${backend.url}/recordings/${req.recording.id}/frames/${h.frame}`, {
+      headers: { 'X-Auth-Token': backend.token }
+    })
+    if (!res.ok) continue
+    const data = Buffer.from(await res.arrayBuffer()).toString('base64')
+    frames.set(h.frame, `data:image/jpeg;base64,${data}`)
+  }
+  return frames
+}
+
+export function reportHtml(
+  { recording, report }: PdfRequest,
+  frames: Map<string, string> = new Map()
+): string {
   const events = report.key_events.length
     ? `<table class="grid"><thead><tr><th class="time">Time</th><th>Event</th></tr></thead><tbody>${report.key_events
         .map((e) => `<tr><td class="time">${esc(e.time)}</td><td>${esc(e.description)}</td></tr>`)
@@ -49,10 +72,21 @@ export function reportHtml({ recording, report }: PdfRequest): string {
         )
         .join('')}</tbody></table>`
     : '<p class="muted">None identified.</p>'
+  const highlights = report.video_highlights.length
+    ? `<div class="highlights">${report.video_highlights
+        .map((h) => {
+          const src = frames.get(h.frame)
+          const img = src
+            ? `<img src="${src}" alt="">`
+            : '<div class="noimg">Image unavailable</div>'
+          return `<figure>${img}<figcaption><b>${esc(h.time)}</b> ${esc(h.description)}</figcaption></figure>`
+        })
+        .join('')}</div>`
+    : '<p class="muted">None.</p>'
 
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:">
 <title>Incident report: ${esc(recording.original_name)}</title>
 <style>
   body { font-family: 'Segoe UI', Arial, sans-serif; font-size: 10.5pt; color: #111; margin: 0; }
@@ -72,6 +106,11 @@ export function reportHtml({ recording, report }: PdfRequest): string {
   .time { width: 60pt; white-space: nowrap; font-variant-numeric: tabular-nums; }
   .who { width: 150pt; }
   .muted { color: #666; }
+  .highlights { display: grid; grid-template-columns: 1fr 1fr; gap: 10pt 14pt; }
+  figure { margin: 0; break-inside: avoid; }
+  figure img { width: 100%; border: 1px solid #bbb; display: block; }
+  figcaption { font-size: 9.5pt; line-height: 1.35; margin-top: 3pt; }
+  .noimg { border: 1px dashed #bbb; padding: 30pt 0; text-align: center; color: #666; }
   .transcript { font-size: 9pt; line-height: 1.4; }
   .signoff { margin-top: 28pt; break-inside: avoid; }
   .signoff td { padding: 14pt 18pt 0 0; }
@@ -86,8 +125,10 @@ export function reportHtml({ recording, report }: PdfRequest): string {
     <tr><td>Report drafted</td><td>${fmtDate(report.created_at)}</td></tr>
     <tr><td>Last edited</td><td>${fmtDate(report.updated_at)}</td></tr>
   </table>
-  <div class="notice">Drafted with AI assistance from the recording's audio, then reviewed and
-    edited by staff. Verify important details against the original recording.</div>
+  <div class="notice">Drafted with AI assistance from the recording's audio${
+    report.video_highlights.length ? ' and video frames' : ''
+  }, then reviewed and edited by staff. Verify important details against the original
+    recording.</div>
 
   <h2>1. Incident summary</h2>
   <p>${esc(report.incident_summary)}</p>
@@ -95,7 +136,10 @@ export function reportHtml({ recording, report }: PdfRequest): string {
   <h2>2. Key events</h2>
   ${events}
 
-  <h2>3. Participants</h2>
+  <h2>3. Key video highlights</h2>
+  ${highlights}
+
+  <h2>4. Participants</h2>
   ${participants}
 
   <table class="signoff">
@@ -104,7 +148,7 @@ export function reportHtml({ recording, report }: PdfRequest): string {
     <tr><td>Signature: <span class="line"></span></td><td></td></tr>
   </table>
 
-  <h2>4. Transcript</h2>
+  <h2>5. Transcript</h2>
   <p class="transcript">${esc(report.transcript_text)}</p>
 </body></html>`
 }
@@ -139,7 +183,8 @@ async function renderPdf(html: string): Promise<Buffer> {
 /** Ask where to save, then render and write the PDF. Returns the path, or null if cancelled. */
 export async function exportPdf(
   parent: BrowserWindow | null,
-  req: PdfRequest
+  req: PdfRequest,
+  backend: BackendInfo
 ): Promise<string | null> {
   const opts: Electron.SaveDialogOptions = {
     title: 'Export report as PDF',
@@ -153,7 +198,7 @@ export async function exportPdf(
     ? await dialog.showSaveDialog(parent, opts)
     : await dialog.showSaveDialog(opts)
   if (canceled || !filePath) return null
-  await writeFile(filePath, await renderPdf(reportHtml(req)))
+  await writeFile(filePath, await renderPdf(reportHtml(req, await loadFrames(req, backend))))
   lastExport = filePath
   return filePath
 }

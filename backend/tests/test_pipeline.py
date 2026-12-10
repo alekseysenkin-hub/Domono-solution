@@ -4,7 +4,7 @@ from pathlib import Path
 
 from conftest import make_client, wait_for_status
 
-from app.ai.fake_impl import FakeReportGenerator
+from app.ai.fake_impl import FakeReportGenerator, FakeVideoAnalyzer
 from app.ai.interfaces import AIError, Segment
 
 
@@ -12,6 +12,7 @@ class RecordingTranscriber:
     """Returns one segment per chunk and tracks how many calls overlap."""
 
     name = "test"
+    timestamps = True
 
     def __init__(self, delay: float = 0.0, fail_on: int | None = None):
         self.delay, self.fail_on = delay, fail_on
@@ -69,7 +70,8 @@ def test_fake_provider_end_to_end(client, video_with_audio):
 
 def test_missing_key_fails_then_retry_succeeds(tmp_path, video_with_audio):
     with make_client(tmp_path / "data", ai_provider="openai") as c:
-        assert c.get("/settings").json() == {"provider": "openai", "has_api_key": False}
+        settings = c.get("/settings").json()
+        assert (settings["provider"], settings["has_api_key"]) == ("openai", False)
         rec_id = _import(c, video_with_audio)
         rec = wait_for_status(c, rec_id, "failed")
         assert "No OpenAI API key" in rec["error"]
@@ -80,6 +82,7 @@ def test_missing_key_fails_then_retry_succeeds(tmp_path, video_with_audio):
 
         c.app.state.pipeline.transcriber_factory = RecordingTranscriber
         c.app.state.pipeline.generator_factory = FakeReportGenerator
+        c.app.state.pipeline.analyzer_factory = FakeVideoAnalyzer
         r = c.post(f"/recordings/{rec_id}/process")
         assert r.status_code == 202
         assert r.json()["status"] == "extracting"
@@ -150,3 +153,29 @@ def test_restart_fails_half_processed_recording_and_retry_resumes(tmp_path, vide
         assert c.get(f"/recordings/{rec_id}").json()["status"] == "failed"
         assert c.post(f"/recordings/{rec_id}/process").json()["status"] == "generating"
         wait_for_status(c, rec_id, "ready")
+
+
+def test_text_only_transcriber_gets_pieces_timed_by_offset(tmp_path, video_with_audio):
+    with make_client(tmp_path / "data") as c:
+        fake = RecordingTranscriber()
+        fake.timestamps = False
+        c.app.state.pipeline.transcriber_factory = lambda: fake
+        rec_id = _import(c, video_with_audio)
+        wait_for_status(c, rec_id, "ready")
+        transcript = c.get(f"/recordings/{rec_id}/transcript").json()
+        report = c.get(f"/recordings/{rec_id}/report").json()
+    # 3 s is one piece; its text spans the whole piece.
+    [seg] = transcript["segments"]
+    assert transcript["approximate_times"] is True
+    assert seg["start"] == 0 and abs(seg["end"] - 3.0) < 0.1
+    assert report["transcript_text"] == "[0:00:00] words from chunk_0000.mp3"
+
+
+def test_speaker_labels_appear_in_transcript_text():
+    from app.report import transcript_lines
+
+    segs = [
+        Segment(start=1, end=2, text="Stop.", speaker="Speaker A"),
+        Segment(start=3, end=4, text="Ok."),
+    ]
+    assert transcript_lines(segs) == "[0:00:01] Speaker A: Stop.\n[0:00:03] Ok."

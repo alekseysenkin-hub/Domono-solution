@@ -12,7 +12,9 @@ const api = {
   setApiKey: (key: string | null): Promise<ApiKeyStatus> => ipcRenderer.invoke('apiKey:set', key),
   /** Shows a save dialog and writes the PDF. Resolves to the saved path, or null if cancelled. */
   exportPdf: (req: PdfRequest): Promise<string | null> => ipcRenderer.invoke('pdf:export', req),
-  openLastExport: (): Promise<void> => ipcRenderer.invoke('pdf:openLast')
+  openLastExport: (): Promise<void> => ipcRenderer.invoke('pdf:openLast'),
+  /** Fallback for formats the built-in player can't decode: the OS default player. */
+  openVideoExternally: (id: string): Promise<void> => ipcRenderer.invoke('video:openExternal', id)
 }
 
 export type Api = typeof api

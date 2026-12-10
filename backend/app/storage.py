@@ -16,7 +16,8 @@ class Status(StrEnum):
     IMPORTED = "imported"
     EXTRACTING = "extracting"  # ffmpeg: video -> audio chunks
     TRANSCRIBING = "transcribing"  # STT on the chunks
-    TRANSCRIBED = "transcribed"  # transcript saved; the report step has not finished
+    TRANSCRIBED = "transcribed"  # transcript saved; the next steps have not finished
+    ANALYZING = "analyzing"  # video frames sampled and described (key video highlights)
     GENERATING = "generating"  # LLM drafting the report
     READY = "ready"  # transcript and report saved
     FAILED = "failed"
@@ -34,6 +35,8 @@ class RecordingMeta(BaseModel):
     video_file: str
     size_bytes: int
     duration_s: float
+    has_audio: bool = True  # meta.json files from before video analysis had both
+    has_video: bool = True
     imported_at: str
     status: Status
     progress: float = 0.0  # 0..1 within the current status
@@ -75,7 +78,14 @@ class Store:
     def _persist(self, meta: RecordingMeta) -> None:
         write_json_atomic(self.dir(meta.id) / "meta.json", meta.model_dump_json(indent=2))
 
-    def create(self, source: Path, size_bytes: int, duration_s: float) -> RecordingMeta:
+    def create(
+        self,
+        source: Path,
+        size_bytes: int,
+        duration_s: float,
+        has_audio: bool = True,
+        has_video: bool = True,
+    ) -> RecordingMeta:
         rec_id = uuid.uuid4().hex[:12]
         self.dir(rec_id).mkdir(parents=True)
         meta = RecordingMeta(
@@ -85,6 +95,8 @@ class Store:
             video_file="video" + source.suffix.lower(),
             size_bytes=size_bytes,
             duration_s=duration_s,
+            has_audio=has_audio,
+            has_video=has_video,
             imported_at=datetime.now(UTC).isoformat(timespec="seconds"),
             status=Status.IMPORTING,
         )

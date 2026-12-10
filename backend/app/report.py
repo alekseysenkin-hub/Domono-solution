@@ -23,12 +23,25 @@ REPORT_FILE = "report.json"
 NO_SPEECH = "No speech was detected in this recording, so no incident could be described."
 
 
+class VideoHighlight(BaseModel):
+    time: str  # "H:MM:SS"
+    time_s: float
+    description: str
+    frame: str  # JPEG file name in the recording's highlights/ folder
+
+
+class HighlightEdit(BaseModel):
+    frame: str  # must be one of the report's highlights; time and image can't be changed
+    description: str
+
+
 class Report(BaseModel):
-    """The saved report: the four SOW sections plus provenance."""
+    """The saved report: the four SOW sections, video highlights and provenance."""
 
     incident_summary: str
     key_events: list[KeyEvent]
     participants: list[Participant]
+    video_highlights: list[VideoHighlight] = []  # reports saved before video analysis have none
     transcript_text: str
     generated_by: str
     created_at: str
@@ -44,6 +57,7 @@ class ReportEdit(BaseModel):
     incident_summary: str
     key_events: list[KeyEvent]
     participants: list[Participant]
+    video_highlights: list[HighlightEdit]
     transcript_text: str
 
     @field_validator("key_events")
@@ -55,9 +69,23 @@ class ReportEdit(BaseModel):
         return [KeyEvent(time=e.time.strip(), description=e.description) for e in events]
 
 
+class UnknownHighlight(ValueError):
+    pass
+
+
 def apply_edit(report: Report, edit: ReportEdit) -> Report:
+    """Apply the user's edits. Highlights can only be removed or have their text changed."""
+    known = {h.frame: h for h in report.video_highlights}
+    highlights = []
+    for h in edit.video_highlights:
+        if h.frame not in known:
+            raise UnknownHighlight(f"Unknown video highlight: {h.frame}")
+        highlights.append(known[h.frame].model_copy(update={"description": h.description}))
+    highlights.sort(key=lambda h: h.time_s)
     now = datetime.now(UTC).isoformat(timespec="seconds")
-    return report.model_copy(update={**dict(edit), "updated_at": now})
+    return report.model_copy(
+        update={**dict(edit), "video_highlights": highlights, "updated_at": now}
+    )
 
 
 def format_time(seconds: float) -> str:
@@ -66,7 +94,10 @@ def format_time(seconds: float) -> str:
 
 
 def transcript_lines(segments: list[Segment]) -> str:
-    return "\n".join(f"[{format_time(s.start)}] {s.text}" for s in segments)
+    return "\n".join(
+        f"[{format_time(s.start)}] {s.speaker + ': ' if s.speaker else ''}{s.text}"
+        for s in segments
+    )
 
 
 def split_windows(segments: list[Segment], window_seconds: float) -> list[list[Segment]]:
@@ -80,11 +111,17 @@ def split_windows(segments: list[Segment], window_seconds: float) -> list[list[S
 async def generate_report(
     generator: ReportGenerator,
     transcript: Transcript,
+    highlights: list[VideoHighlight],
     window_seconds: float,
     slots: asyncio.Semaphore,
     on_progress: Callable[[float], None],
 ) -> Report:
-    windows = split_windows(transcript.segments, window_seconds)
+    # The model sees the video highlights as "(video)" lines among the speech.
+    seen = [
+        Segment(start=h.time_s, end=h.time_s, text=f"(video) {h.description}") for h in highlights
+    ]
+    lines = sorted([*transcript.segments, *seen], key=lambda s: s.start)
+    windows = split_windows(lines, window_seconds)
     if not windows:
         draft = ReportDraft(incident_summary=NO_SPEECH, key_events=[], participants=[])
     else:
@@ -112,6 +149,7 @@ async def generate_report(
                 draft = await generator.merge(partials)
     return Report(
         **draft.model_dump(),
+        video_highlights=highlights,
         transcript_text=transcript_lines(transcript.segments),
         generated_by=generator.name,
         created_at=datetime.now(UTC).isoformat(timespec="seconds"),

@@ -1,8 +1,11 @@
+import json
 import os
 import shutil
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from .storage import write_json_atomic
 
 APP_DIR_NAME = "DomonoReports"
 
@@ -31,6 +34,12 @@ def _env(name: str, default: str) -> str:
     return os.environ.get(name) or default
 
 
+# Chosen in the Settings dialog and saved to <data_dir>/settings.json; the env vars below only
+# set their defaults.
+USER_SETTINGS = ("transcription_model", "report_model", "video_model", "video_analysis_enabled")
+USER_SETTINGS_FILE = "settings.json"
+
+
 @dataclass
 class Settings:
     data_dir: Path = field(default_factory=default_data_dir)
@@ -48,6 +57,19 @@ class Settings:
     )
     # Chat model for report drafting; must support Structured Outputs.
     report_model: str = field(default_factory=lambda: _env("DOMONO_REPORT_MODEL", "gpt-5.4-mini"))
+    # Vision model for key video highlights; must accept images and support Structured Outputs.
+    video_model: str = field(default_factory=lambda: _env("DOMONO_VIDEO_MODEL", "gpt-6-luna"))
+    # Off: no frame is ever sent to the AI provider and reports have no video highlights.
+    video_analysis_enabled: bool = field(
+        default_factory=lambda: _env("DOMONO_VIDEO_ANALYSIS", "1") not in ("0", "false", "off")
+    )
+    video_detail: str = field(default_factory=lambda: _env("DOMONO_VIDEO_DETAIL", "high"))
+    # Frame sampling runs per part of the video, several parts at a time.
+    video_part_seconds: int = 600
+    video_decode_concurrency: int = field(
+        default_factory=lambda: min(4, max(1, (os.cpu_count() or 2) // 2))
+    )
+    video_batch_frames: int = 40  # frames per vision request
     # Long recordings are drafted per window, then merged (SOW: windows for > 15 min).
     report_window_seconds: int = 900
     # 10 min of 32 kbps mono MP3 is ~2.4 MB, far below the 25 MB STT upload limit.
@@ -57,3 +79,19 @@ class Settings:
     @property
     def recordings_dir(self) -> Path:
         return self.data_dir / "recordings"
+
+    def load_user_settings(self) -> None:
+        try:
+            saved = json.loads((self.data_dir / USER_SETTINGS_FILE).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        if not isinstance(saved, dict):
+            return
+        for key in USER_SETTINGS:
+            value = saved.get(key)
+            if isinstance(value, type(getattr(self, key))):
+                setattr(self, key, value)
+
+    def save_user_settings(self) -> None:
+        data = {key: getattr(self, key) for key in USER_SETTINGS}
+        write_json_atomic(self.data_dir / USER_SETTINGS_FILE, json.dumps(data, indent=2))

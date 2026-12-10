@@ -1,5 +1,6 @@
 import csv
 import json
+import re
 import subprocess
 import sys
 from collections.abc import Callable
@@ -46,11 +47,74 @@ def probe(path: Path) -> ProbeResult:
     return ProbeResult(duration_s=duration, has_audio="audio" in types, has_video="video" in types)
 
 
+def keyframe_interval(path: Path, probe_s: float = 60) -> float | None:
+    """Median spacing of video key frames over the first probe_s seconds, None if unknown."""
+    cmd = [
+        find_tool("ffprobe"),
+        "-v", "error", "-select_streams", "v:0", "-skip_frame", "nokey",
+        "-show_entries", "frame=pts_time", "-read_intervals", f"%+{probe_s:g}",
+        "-of", "csv=p=0",
+        str(path),
+    ]  # fmt: skip
+    proc = subprocess.run(
+        cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, creationflags=_NO_WINDOW
+    )
+    times = []
+    for line in proc.stdout.splitlines():
+        try:
+            times.append(float(line.strip().strip(",")))
+        except ValueError:
+            continue
+    gaps = sorted(b - a for a, b in zip(times, times[1:], strict=False) if b > a)
+    return gaps[len(gaps) // 2] if gaps else None
+
+
+def _run_ffmpeg(
+    cmd: list[str],
+    log_path: Path,
+    duration_s: float,
+    on_progress: Callable[[float], bool],
+    what: str,
+) -> str | None:
+    """Run ffmpeg with `-progress pipe:1` and `-loglevel level+info` in cmd.
+
+    Returns its log (stderr), or None if on_progress returned False (ffmpeg is then killed).
+    stderr goes to a file: with only stdout drained, a chatty stderr pipe could block ffmpeg.
+    """
+    with open(log_path, "w+", encoding="utf-8", errors="replace") as err:
+        with subprocess.Popen(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=err,
+            text=True,
+            creationflags=_NO_WINDOW,
+        ) as proc:  # closes the stdout pipe on exit
+            assert proc.stdout is not None
+            for line in proc.stdout:
+                key, _, value = line.strip().partition("=")
+                if key == "out_time_us" and value.isdigit() and duration_s > 0:
+                    if not on_progress(min(int(value) / 1e6 / duration_s, 1.0)):
+                        proc.kill()
+                        proc.wait()
+                        return None
+        err.seek(0)
+        log = err.read()
+    if proc.returncode != 0:
+        errors = [ln for ln in log.splitlines() if ln.startswith("[error]")] or ["ffmpeg failed"]
+        raise MediaError(f"{what} failed: {errors[-1].removeprefix('[error] ')}")
+    log_path.unlink()
+    return log
+
+
 @dataclass
 class AudioChunk:
     path: Path
     start_s: float  # offset of this chunk within the recording
     end_s: float
+
+
+_AUDIO_OUT = ["-ac", "1", "-ar", "16000", "-c:a", "libmp3lame", "-b:a", "32k"]
 
 
 def extract_audio(
@@ -69,41 +133,193 @@ def extract_audio(
     chunk_list = out_dir / "chunks.csv"
     cmd = [
         find_tool("ffmpeg"),
-        "-v", "error", "-nostdin", "-y",
+        "-loglevel", "level+error", "-nostdin", "-y",
         "-i", str(video),
-        "-map", "0:a:0", "-vn", "-sn", "-dn",
-        "-ac", "1", "-ar", "16000", "-c:a", "libmp3lame", "-b:a", "32k",
+        "-map", "0:a:0", "-vn", "-sn", "-dn", *_AUDIO_OUT,
         "-f", "segment", "-segment_time", str(chunk_seconds), "-reset_timestamps", "1",
         "-segment_list", str(chunk_list), "-segment_list_type", "csv",
         "-progress", "pipe:1", "-nostats",
         str(out_dir / "chunk_%04d.mp3"),
     ]  # fmt: skip
-    # stderr goes to a file: with only stdout drained, a chatty stderr pipe could block ffmpeg.
-    err_path = out_dir / "ffmpeg.log"
-    with open(err_path, "w+", encoding="utf-8", errors="replace") as err:
-        with subprocess.Popen(
-            cmd,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=err,
-            text=True,
-            creationflags=_NO_WINDOW,
-        ) as proc:  # closes the stdout pipe on exit
-            assert proc.stdout is not None
-            for line in proc.stdout:
-                key, _, value = line.strip().partition("=")
-                if key == "out_time_us" and value.isdigit() and total_s > 0:
-                    if not on_progress(min(int(value) / 1e6 / total_s, 1.0)):
-                        proc.kill()
-                        proc.wait()
-                        return None
-        if proc.returncode != 0:
-            err.seek(0)
-            detail = err.read().strip().splitlines()[-1:] or ["ffmpeg failed"]
-            raise MediaError(f"Audio extraction failed: {detail[0]}")
+    log_path = out_dir / "ffmpeg.log"
+    if _run_ffmpeg(cmd, log_path, total_s, on_progress, "Audio extraction") is None:
+        return None
+    return _read_chunk_list(out_dir, chunk_list)
 
+
+def _read_chunk_list(out_dir: Path, chunk_list: Path) -> list[AudioChunk]:
     chunks = []
     with open(chunk_list, newline="", encoding="utf-8") as f:
         for name, start, end in csv.reader(f):
             chunks.append(AudioChunk(out_dir / name, float(start), float(end)))
     return chunks
+
+
+_SILENCE_RE = re.compile(r"silence_(start|end): ([-\d.]+)")
+
+
+def pause_cuts(
+    silences: list[tuple[float, float]], total_s: float, target_s: float, max_s: float
+) -> list[float]:
+    """Cut points about every target_s seconds, in the middle of a pause where possible.
+
+    A piece is never longer than max_s; without a pause in reach the cut falls at target_s.
+    """
+    mids = sorted((a + b) / 2 for a, b in silences)
+    cuts: list[float] = []
+    last = 0.0
+    while total_s - last > max_s:
+        want = last + target_s
+        near = [m for m in mids if last + target_s / 2 <= m <= last + max_s]
+        cut = min(near, key=lambda m: abs(m - want)) if near else want
+        cuts.append(cut)
+        last = cut
+    return cuts
+
+
+def extract_audio_at_pauses(
+    video: Path,
+    out_dir: Path,
+    target_s: float,
+    max_s: float,
+    total_s: float,
+    on_progress: Callable[[float], bool],
+) -> list[AudioChunk] | None:
+    """Like extract_audio, but in short pieces cut at pauses in speech.
+
+    For transcription models without timestamps: each piece is timed by its offset, so short
+    pieces keep the times close, and cutting at pauses avoids splitting words.
+    """
+    out_dir.mkdir(parents=True, exist_ok=True)
+    full = out_dir / "full.mp3"
+    cmd = [
+        find_tool("ffmpeg"),
+        "-loglevel", "level+info", "-nostdin", "-y",
+        "-i", str(video),
+        "-map", "0:a:0", "-vn", "-sn", "-dn",
+        "-af", "silencedetect=noise=-35dB:duration=0.3", *_AUDIO_OUT,
+        "-progress", "pipe:1", "-nostats",
+        str(full),
+    ]  # fmt: skip
+    log = _run_ffmpeg(cmd, out_dir / "ffmpeg.log", total_s, on_progress, "Audio extraction")
+    if log is None:
+        return None
+    silences, start = [], None
+    for kind, value in _SILENCE_RE.findall(log):
+        if kind == "start":
+            start = float(value)
+        elif start is not None:
+            silences.append((start, float(value)))
+            start = None
+
+    cuts = pause_cuts(silences, total_s, target_s, max_s)
+    if not cuts:
+        piece = out_dir / "chunk_0000.mp3"
+        full.replace(piece)
+        return [AudioChunk(piece, 0.0, total_s)]
+    chunk_list = out_dir / "chunks.csv"
+    cmd = [
+        find_tool("ffmpeg"),
+        "-loglevel", "level+error", "-nostdin", "-y",
+        "-i", str(full), "-c", "copy",
+        "-f", "segment", "-segment_times", ",".join(f"{c:.3f}" for c in cuts),
+        "-reset_timestamps", "1",
+        "-segment_list", str(chunk_list), "-segment_list_type", "csv",
+        "-progress", "pipe:1", "-nostats",
+        str(out_dir / "chunk_%04d.mp3"),
+    ]  # fmt: skip
+    _run_ffmpeg(cmd, out_dir / "split.log", 0, lambda _f: True, "Audio splitting")
+    full.unlink()
+    return _read_chunk_list(out_dir, chunk_list)
+
+
+@dataclass
+class FrameSampling:
+    """How candidate key frames are picked from the video (see sample_frames)."""
+
+    fps: float = 2.0  # frames decoded into the filter chain per second
+    interval_s: float = 5.0  # at most one regular frame per interval
+    # mpdecimate: a frame counts as "nothing happened" unless some 8x8 block differs from the
+    # last kept frame by more than `hi`, or `frac` of the blocks by more than `lo` (SAD units).
+    # Tuned with scripts/frame_sampling_experiment.py: camera noise stays under these, any real
+    # movement goes over (64 * 12, ffmpeg's default, let noise through on small videos).
+    still_hi: int = 64 * 20
+    still_lo: int = 64 * 8
+    still_frac: float = 0.33
+    max_gap_s: float = 30.0  # heartbeat: never go longer than this without a frame
+    scene_cut: float = 0.3  # a hard cut is kept after just cut_gap_s
+    # Key frames are ~1 s apart, so a quick pan between two of them looks like a cut.
+    scene_cut_keyframes: float = 0.5
+    cut_gap_s: float = 1.0
+    max_side: int = 768  # longest side of the saved JPEG
+    keyframes_only: bool = False  # decode only key frames (faster, coarser)
+
+    def filters(self) -> list[str]:
+        side = self.max_side
+        gap = "(t-prev_selected_t)"
+        cut = self.scene_cut_keyframes if self.keyframes_only else self.scene_cut
+        select = "+".join(
+            [
+                "isnan(prev_selected_t)",
+                f"gte({gap},{self.interval_s})",
+                f"gte({gap},{self.cut_gap_s})*gt(scene,{cut})",
+            ]
+        )
+        return [
+            f"fps={self.fps}",
+            # Downscale so the longest side is at most max_side; never upscale.
+            f"scale='if(gte(iw,ih),min({side},iw),-2)':'if(gte(iw,ih),-2,min({side},ih))'",
+            f"mpdecimate=hi={self.still_hi}:lo={self.still_lo}:frac={self.still_frac}"
+            f":max={max(1, round(self.max_gap_s * self.fps))}",
+            f"select='{select}'",
+        ]
+
+
+@dataclass
+class Frame:
+    path: Path
+    time_s: float  # position within the recording
+
+
+_SHOWINFO_RE = re.compile(r"Parsed_showinfo.*\bn:\s*(\d+).*\bpts_time:([-\d.]+)")
+
+
+def sample_frames(
+    video: Path,
+    out_dir: Path,
+    prefix: str,
+    start_s: float,
+    duration_s: float,
+    sampling: FrameSampling,
+    on_progress: Callable[[float], bool],
+) -> list[Frame] | None:
+    """Save the key-frame candidates of one part of the video as downscaled JPEGs.
+
+    Stretches where nothing changes are skipped: mpdecimate drops frames that look like the
+    last kept one (camera noise included), except one every max_gap_s as a heartbeat. Of the
+    rest, one frame per interval_s is kept, plus any hard cut (scene detection) after cut_gap_s.
+    on_progress receives 0..1 and returns False to abort (the function returns None).
+    """
+    out_dir.mkdir(parents=True, exist_ok=True)
+    vf = ",".join([*sampling.filters(), "showinfo"])
+    cmd = [
+        find_tool("ffmpeg"),
+        "-hide_banner", "-loglevel", "level+info", "-nostdin", "-y",
+        *(["-skip_frame", "nokey"] if sampling.keyframes_only else []),
+        "-ss", f"{start_s:.3f}", *(["-t", f"{duration_s:.3f}"] if duration_s > 0 else []),
+        "-i", str(video),
+        "-map", "0:v:0", "-an", "-sn", "-dn",
+        "-vf", vf, "-fps_mode", "vfr", "-q:v", "4",
+        "-progress", "pipe:1", "-nostats",
+        str(out_dir / f"{prefix}_%05d.jpg"),
+    ]  # fmt: skip
+    log = _run_ffmpeg(cmd, out_dir / f"{prefix}.log", duration_s, on_progress, "Frame extraction")
+    if log is None:
+        return None
+
+    frames = []
+    for m in _SHOWINFO_RE.finditer(log):
+        path = out_dir / f"{prefix}_{int(m[1]) + 1:05d}.jpg"
+        if path.is_file():
+            frames.append(Frame(path, start_s + max(float(m[2]), 0.0)))
+    return frames

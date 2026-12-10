@@ -1,5 +1,6 @@
 import argparse
 import os
+import re
 import secrets
 import sys
 import threading
@@ -16,10 +17,13 @@ from .pipeline import Pipeline
 from .storage import Store
 
 PUBLIC_PATHS = {"/health"}
+# Loaded by <video>/<img> elements, which can't send headers: the token may come as ?token=.
+MEDIA_PATH = re.compile(r"^/recordings/[^/]+/(video|frames/[^/]+)$")
 
 
 def create_app(settings: Settings) -> FastAPI:
     settings.data_dir.mkdir(parents=True, exist_ok=True)
+    settings.load_user_settings()
     app = FastAPI(title="DOMONO Incident Reports")
     app.state.settings = settings
     app.state.store = Store(settings.recordings_dir)
@@ -29,9 +33,10 @@ def create_app(settings: Settings) -> FastAPI:
     @app.middleware("http")
     async def require_token(request: Request, call_next):
         if request.method != "OPTIONS" and request.url.path not in PUBLIC_PATHS:
-            if not secrets.compare_digest(
-                request.headers.get("x-auth-token", ""), settings.auth_token
-            ):
+            token = request.headers.get("x-auth-token", "")
+            if not token and request.method == "GET" and MEDIA_PATH.match(request.url.path):
+                token = request.query_params.get("token", "")
+            if not secrets.compare_digest(token, settings.auth_token):
                 return JSONResponse({"detail": "unauthorized"}, status_code=401)
         return await call_next(request)
 
@@ -77,7 +82,14 @@ def main() -> None:
         exit_when_parent_dies()
     if args.data_dir:
         settings.data_dir = args.data_dir
-    uvicorn.run(create_app(settings), host="127.0.0.1", port=args.port, log_level="info")
+    # No access log: media URLs carry the auth token as a query parameter.
+    uvicorn.run(
+        create_app(settings),
+        host="127.0.0.1",
+        port=args.port,
+        log_level="info",
+        access_log=False,
+    )
 
 
 if __name__ == "__main__":

@@ -13,7 +13,7 @@ class ImportError_(Exception):
     """User-facing validation failure (bad path, not media, no audio)."""
 
 
-def validate_source(path_str: str) -> tuple[Path, int, float]:
+def validate_source(path_str: str, video_analysis: bool) -> tuple[Path, int, media.ProbeResult]:
     path = Path(path_str)
     if not path.is_file():
         raise ImportError_(f"File not found: {path_str}")
@@ -22,8 +22,14 @@ def validate_source(path_str: str) -> tuple[Path, int, float]:
     except media.MediaError as e:
         raise ImportError_(str(e)) from e
     if not info.has_audio:
-        raise ImportError_("The file has no audio track, so it cannot be transcribed.")
-    return path, path.stat().st_size, info.duration_s
+        if not info.has_video:
+            raise ImportError_("The file has no audio or video track.")
+        if not video_analysis:
+            raise ImportError_(
+                "The file has no audio track, so it cannot be transcribed. Turn on Video "
+                "analysis in Settings to import recordings without sound."
+            )
+    return path, path.stat().st_size, info
 
 
 def _copy_with_progress(store: Store, rec_id: str, src: Path, dst: Path, total: int) -> bool:

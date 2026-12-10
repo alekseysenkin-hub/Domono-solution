@@ -98,3 +98,44 @@ def test_live_transcription(tmp_path):
     segments = asyncio.run(OpenAITranscriber(api_key=key).transcribe(out))
     text = " ".join(s.text for s in segments).lower()
     assert "hands" in text
+
+
+def test_text_only_model_returns_one_untimed_segment(audio):
+    seen = {}
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        seen["body"] = request.read()
+        return httpx2.Response(200, json={"text": " Stop right there. "})
+
+    t = _transcriber(handler, model="gpt-transcribe")
+    assert t.timestamps is False
+    segments = asyncio.run(t.transcribe(audio))
+    assert b"gpt-transcribe" in seen["body"] and b"verbose_json" not in seen["body"]
+    assert [(s.start, s.end, s.text) for s in segments] == [(0.0, 0.0, "Stop right there.")]
+
+
+def test_diarize_model_returns_speaker_segments(audio):
+    seen = {}
+    diarized = {
+        "task": "transcribe",
+        "duration": 4.0,
+        "text": "Stop. Okay.",
+        "segments": [
+            {"type": "transcript.text.segment", "id": "s0", "start": 0.0, "end": 1.0,
+             "text": " Stop.", "speaker": "A"},
+            {"type": "transcript.text.segment", "id": "s1", "start": 1.5, "end": 2.0,
+             "text": "Okay.", "speaker": "B"},
+        ],
+    }  # fmt: skip
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        seen["body"] = request.read()
+        return httpx2.Response(200, json=diarized)
+
+    t = _transcriber(handler, model="gpt-4o-transcribe-diarize")
+    segments = asyncio.run(t.transcribe(audio))
+    assert b"diarized_json" in seen["body"] and b"auto" in seen["body"]
+    assert [(s.start, s.text, s.speaker) for s in segments] == [
+        (0.0, "Stop.", "Speaker A"),
+        (1.5, "Okay.", "Speaker B"),
+    ]

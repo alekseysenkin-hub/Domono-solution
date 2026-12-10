@@ -50,7 +50,7 @@ class StubGenerator:
 
 def run_generate(gen, t: Transcript, window: float = 900) -> tuple:
     progress: list[float] = []
-    report = asyncio.run(generate_report(gen, t, window, asyncio.Semaphore(2), progress.append))
+    report = asyncio.run(generate_report(gen, t, [], window, asyncio.Semaphore(2), progress.append))
     return report, progress
 
 
@@ -250,6 +250,7 @@ EDIT = {
         {"time": "1:23", "description": "Short form time."},
     ],
     "participants": [{"name_or_role": "J. Smith (officer)", "description": "Camera wearer."}],
+    "video_highlights": [],
     "transcript_text": "[0:00:00] Corrected line.",
 }
 

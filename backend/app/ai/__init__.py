@@ -1,7 +1,7 @@
 """AI providers. Everything outside this package depends only on `interfaces`."""
 
 from ..config import Settings
-from .interfaces import AIError, ReportGenerator, Transcriber
+from .interfaces import AIError, ReportGenerator, Transcriber, VideoAnalyzer
 
 NO_KEY = "No OpenAI API key is set. Add it in Settings, then click Retry."
 
@@ -42,5 +42,23 @@ def make_report_generator(settings: Settings) -> ReportGenerator:
             api_key=_openai_key(settings),
             model=settings.report_model,
             base_url=settings.openai_base_url,
+        )
+    raise AIError(f"Unknown AI provider: {settings.ai_provider}")
+
+
+def make_video_analyzer(settings: Settings) -> VideoAnalyzer:
+    """Build the configured VideoAnalyzer. Raises AIError with a user-facing message."""
+    if settings.ai_provider == "fake":
+        from .fake_impl import FakeVideoAnalyzer
+
+        return FakeVideoAnalyzer()
+    if settings.ai_provider == "openai":
+        from .openai_impl import OpenAIVideoAnalyzer
+
+        return OpenAIVideoAnalyzer(
+            api_key=_openai_key(settings),
+            model=settings.video_model,
+            base_url=settings.openai_base_url,
+            detail=settings.video_detail,
         )
     raise AIError(f"Unknown AI provider: {settings.ai_provider}")

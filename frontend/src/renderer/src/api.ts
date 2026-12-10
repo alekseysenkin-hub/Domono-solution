@@ -1,11 +1,35 @@
-import type { BackendSettings, Recording, Report, ReportEdit, Transcript } from './types'
+import type {
+  BackendSettings,
+  Recording,
+  Report,
+  ReportEdit,
+  Transcript,
+  UserSettings
+} from './types'
 
-let backend: Promise<{ url: string; token: string }> | null = null
+export interface BackendInfo {
+  url: string
+  token: string
+}
+
+let backend: Promise<BackendInfo> | null = null
+
+export function backendInfo(): Promise<BackendInfo> {
+  backend ??= window.api.getBackend()
+  return backend
+}
+
+/**
+ * URL for <video>/<img>, which can't send the auth header: the backend accepts the token as a
+ * query parameter on its media routes only.
+ */
+export function mediaUrl(info: BackendInfo, path: string): string {
+  return `${info.url}${path}?token=${encodeURIComponent(info.token)}`
+}
 
 /** Fetch a backend path with the session auth token. Throws with the backend's error detail. */
 export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
-  backend ??= window.api.getBackend()
-  const { url, token } = await backend
+  const { url, token } = await backendInfo()
   const res = await fetch(`${url}${path}`, {
     ...init,
     headers: { 'Content-Type': 'application/json', 'X-Auth-Token': token, ...init.headers }
@@ -48,6 +72,9 @@ export const saveReport = (id: string, edit: ReportEdit): Promise<Report> =>
   apiFetch(`/recordings/${id}/report`, { method: 'PUT', body: JSON.stringify(edit) })
 
 export const getSettings = (): Promise<BackendSettings> => apiFetch('/settings')
+
+export const saveSettings = (settings: UserSettings): Promise<BackendSettings> =>
+  apiFetch('/settings', { method: 'PUT', body: JSON.stringify(settings) })
 
 /** Message of an error from fetch or IPC, without Electron's "Error invoking remote method" prefix. */
 export function errorMessage(e: unknown): string {

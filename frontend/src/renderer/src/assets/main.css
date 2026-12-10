@@ -232,14 +232,17 @@ h2 {
   display: flex;
   align-items: center;
   justify-content: center;
+  z-index: 100; /* above the sticky editor bar */
 }
 
 .modal {
   background: var(--surface);
   border-radius: 8px;
   padding: 24px;
-  width: 520px;
+  width: 560px;
   max-width: calc(100vw - 48px);
+  max-height: calc(100vh - 48px);
+  overflow-y: auto;
   box-shadow: 0 10px 30px rgb(0 0 0 / 20%);
 }
 
@@ -441,4 +444,137 @@ h2 {
 .hint {
   margin: 0 0 8px;
   font-size: 12px;
+}
+
+/* --- Video ---------------------------------------------------------------------------------- */
+
+.video__player {
+  width: 100%;
+  max-height: 62vh;
+  background: #000;
+  border-radius: 6px;
+  display: block;
+}
+
+.highlight-strip {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 10px;
+}
+
+.highlight-card {
+  font: inherit;
+  text-align: left;
+  width: 100%;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  cursor: pointer;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.highlight-card:hover:not(:disabled) {
+  border-color: var(--primary);
+}
+
+.highlight-card img {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  background: #000;
+}
+
+.highlight-card__time {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  padding: 6px 8px 0;
+}
+
+.highlight-card__text {
+  padding: 2px 8px 8px;
+  font-size: 13px;
+  color: var(--muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.highlight-thumb {
+  flex: 0 0 200px;
+  position: relative;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+  background: #000;
+  cursor: pointer;
+}
+
+.highlight-thumb:disabled {
+  cursor: default;
+}
+
+.highlight-thumb img {
+  width: 100%;
+  display: block;
+  aspect-ratio: 16 / 9;
+  object-fit: contain;
+}
+
+.highlight-thumb__time {
+  position: absolute;
+  left: 6px;
+  bottom: 6px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgb(0 0 0 / 70%);
+  color: #fff;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.time-link {
+  font: inherit;
+  border: none;
+  background: none;
+  padding: 0;
+  color: var(--primary);
+  cursor: pointer;
+  text-align: left;
+}
+
+.time-link:hover {
+  text-decoration: underline;
+}
+
+.transcript__speaker {
+  font-weight: 600;
+}
+
+.check {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+}
+
+.model-select {
+  margin-bottom: 10px;
+}
+
+.model-select label {
+  display: block;
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+
+.model-select select {
+  min-width: 0;
+  flex: 1;
 }

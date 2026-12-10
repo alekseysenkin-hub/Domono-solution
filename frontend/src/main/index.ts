@@ -66,8 +66,19 @@ app.whenReady().then(async () => {
   )
 
   ipcMain.handle('pdf:export', (event, req: PdfRequest) =>
-    exportPdf(BrowserWindow.fromWebContents(event.sender), req)
+    exportPdf(BrowserWindow.fromWebContents(event.sender), req, backend!)
   )
+  ipcMain.handle('video:openExternal', async (_e, id: unknown) => {
+    // The backend resolves the path, so the renderer can only open imported videos.
+    if (typeof id !== 'string' || !/^[0-9a-f]{12}$/.test(id)) throw new Error('Bad recording id')
+    const res = await fetch(`${backend!.url}/recordings/${id}/video-file`, {
+      headers: { 'X-Auth-Token': backend!.token }
+    })
+    if (!res.ok) throw new Error(`The video is not available (${res.status})`)
+    const { path } = (await res.json()) as { path: string }
+    const err = await shell.openPath(path)
+    if (err) throw new Error(err)
+  })
   ipcMain.handle('pdf:openLast', () => openLastExport())
 
   ipcMain.handle('dialog:openVideos', async (event) => {

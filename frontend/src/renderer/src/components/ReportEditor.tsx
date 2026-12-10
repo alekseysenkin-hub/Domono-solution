@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useState } from 'react'
-import { errorMessage, saveReport } from '../api'
+import { errorMessage, mediaUrl, saveReport, type BackendInfo } from '../api'
 import { formatDate } from '../format'
 import {
   TIME_RE,
   timeToSeconds,
+  type HighlightEdit,
   type KeyEvent,
   type Participant,
   type Recording,
@@ -14,13 +15,17 @@ import {
 interface Props {
   rec: Recording
   report: Report
+  info: BackendInfo
   onDirtyChange: (dirty: boolean) => void
+  /** Plays the video from a time; null when the recording can't be played. */
+  onSeek: ((seconds: number) => void) | null
 }
 
 const editable = (r: Report): ReportEdit => ({
   incident_summary: r.incident_summary,
   key_events: r.key_events,
   participants: r.participants,
+  video_highlights: r.video_highlights.map(({ frame, description }) => ({ frame, description })),
   transcript_text: r.transcript_text
 })
 
@@ -31,7 +36,13 @@ function move<T>(list: T[], from: number, to: number): T[] {
   return next
 }
 
-export default function ReportEditor({ rec, report, onDirtyChange }: Props): React.JSX.Element {
+export default function ReportEditor({
+  rec,
+  report,
+  info,
+  onDirtyChange,
+  onSeek
+}: Props): React.JSX.Element {
   const [saved, setSaved] = useState(report)
   const [draft, setDraft] = useState<ReportEdit>(() => editable(report))
   const [busy, setBusy] = useState<'saving' | 'exporting' | null>(null)
@@ -48,6 +59,12 @@ export default function ReportEditor({ rec, report, onDirtyChange }: Props): Rea
   }
   const setEvent = (i: number, changes: Partial<KeyEvent>): void =>
     update({ key_events: draft.key_events.map((e, j) => (j === i ? { ...e, ...changes } : e)) })
+  const setHighlight = (i: number, changes: Partial<HighlightEdit>): void =>
+    update({
+      video_highlights: draft.video_highlights.map((h, j) => (j === i ? { ...h, ...changes } : h))
+    })
+  // Time and image of each highlight, which can't be edited.
+  const highlightInfo = new Map(saved.video_highlights.map((h) => [h.frame, h]))
   const setParticipant = (i: number, changes: Partial<Participant>): void =>
     update({
       participants: draft.participants.map((p, j) => (j === i ? { ...p, ...changes } : p))
@@ -79,9 +96,9 @@ export default function ReportEditor({ rec, report, onDirtyChange }: Props): Rea
     setBusy('exporting')
     setError(null)
     try {
-      const { original_name, duration_s, imported_at } = rec
+      const { id, original_name, duration_s, imported_at } = rec
       const path = await window.api.exportPdf({
-        recording: { original_name, duration_s, imported_at },
+        recording: { id, original_name, duration_s, imported_at },
         report: current
       })
       if (path) setExported(path)
@@ -164,6 +181,17 @@ export default function ReportEditor({ rec, report, onDirtyChange }: Props): Rea
                 value={ev.time}
                 onChange={(e) => setEvent(i, { time: e.target.value })}
               />
+              {onSeek && (
+                <button
+                  className="icon-btn"
+                  aria-label={`Play the video from event ${i + 1}`}
+                  title="Play the video from here"
+                  disabled={bad}
+                  onClick={() => onSeek(timeToSeconds(ev.time))}
+                >
+                  ▶
+                </button>
+              )}
               <textarea
                 className="field"
                 aria-label={`Description of event ${i + 1}`}
@@ -202,6 +230,55 @@ export default function ReportEditor({ rec, report, onDirtyChange }: Props): Rea
             Sort by time
           </button>
         </div>
+      </section>
+
+      <section className="report-section">
+        <h3>Key video highlights</h3>
+        {draft.video_highlights.length === 0 ? (
+          <p className="muted">No video highlights for this recording.</p>
+        ) : (
+          draft.video_highlights.map((h, i) => {
+            const hl = highlightInfo.get(h.frame)
+            return (
+              <div className="row highlight-row" key={h.frame}>
+                <button
+                  className="highlight-thumb"
+                  title={onSeek ? 'Play the video from here' : undefined}
+                  disabled={!onSeek || !hl}
+                  onClick={() => hl && onSeek?.(hl.time_s)}
+                >
+                  <img
+                    src={mediaUrl(info, `/recordings/${rec.id}/frames/${h.frame}`)}
+                    alt={`Video frame at ${hl?.time ?? ''}`}
+                  />
+                  <span className="highlight-thumb__time">{hl?.time}</span>
+                </button>
+                <textarea
+                  className="field"
+                  aria-label={`Description of video highlight ${i + 1}`}
+                  value={h.description}
+                  onChange={(e) => setHighlight(i, { description: e.target.value })}
+                />
+                <div className="row__buttons">
+                  <button
+                    className="icon-btn icon-btn--danger"
+                    aria-label={`Remove video highlight ${i + 1}`}
+                    onClick={() =>
+                      update({
+                        video_highlights: draft.video_highlights.filter((_, j) => j !== i)
+                      })
+                    }
+                  >
+                    ✕
+                  </button>
+                </div>
+              </div>
+            )
+          })
+        )}
+        {draft.video_highlights.length < saved.video_highlights.length && (
+          <p className="muted hint">Removed highlights are deleted when you save.</p>
+        )}
       </section>
 
       <section className="report-section">

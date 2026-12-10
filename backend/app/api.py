@@ -1,14 +1,18 @@
 import asyncio
+import re
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
+from .ai import openai_models
+from .ai.openai_models import ModelOption
 from .config import Settings
 from .importer import ImportError_, run_import, validate_source
 from .pipeline import TRANSCRIPT_FILE, Pipeline
-from .report import REPORT_FILE, Report, ReportEdit, apply_edit
+from .report import REPORT_FILE, Report, ReportEdit, UnknownHighlight, apply_edit
 from .storage import ACTIVE_STATUSES, RecordingMeta, Status, Store, write_json_atomic
+from .video import HIGHLIGHTS_DIR
 
 router = APIRouter()
 
@@ -21,9 +25,37 @@ class ApiKeyRequest(BaseModel):
     api_key: str | None
 
 
-class SettingsInfo(BaseModel):
+MODEL_ID = r"^[A-Za-z0-9][\w.:/-]{0,99}$"
+
+
+class UserSettings(BaseModel):
+    transcription_model: str = Field(pattern=MODEL_ID)
+    report_model: str = Field(pattern=MODEL_ID)
+    video_model: str = Field(pattern=MODEL_ID)
+    video_analysis_enabled: bool
+
+
+class ModelCatalog(BaseModel):
+    transcription: list[ModelOption]
+    report: list[ModelOption]
+    video: list[ModelOption]
+
+
+class SettingsInfo(UserSettings):
     provider: str
     has_api_key: bool
+    models: ModelCatalog
+
+
+FRAME_NAME = re.compile(r"^[\w-]+\.jpg$")
+VIDEO_TYPES = {
+    ".mp4": "video/mp4",
+    ".m4v": "video/mp4",
+    ".mov": "video/quicktime",
+    ".webm": "video/webm",
+    ".mkv": "video/x-matroska",
+    ".avi": "video/x-msvideo",
+}
 
 
 def _store(request: Request) -> Store:
@@ -56,11 +88,13 @@ def _spawn(request: Request, coro) -> None:
 @router.post("/recordings", status_code=201)
 async def import_recording(body: ImportRequest, request: Request) -> RecordingMeta:
     try:
-        src, size, duration = await asyncio.to_thread(validate_source, body.path)
+        src, size, info = await asyncio.to_thread(
+            validate_source, body.path, _settings(request).video_analysis_enabled
+        )
     except ImportError_ as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     store, pipeline = _store(request), _pipeline(request)
-    meta = store.create(src, size, duration)
+    meta = store.create(src, size, info.duration_s, info.has_audio, info.has_video)
 
     async def import_then_process() -> None:
         if await run_import(store, meta.id):
@@ -127,9 +161,52 @@ def save_report(rec_id: str, edit: ReportEdit, request: Request) -> Report:
     path = _store(request).dir(rec_id) / REPORT_FILE
     if meta.status != Status.READY or not path.is_file():
         raise HTTPException(status_code=409, detail="This recording has no report to edit yet.")
-    report = apply_edit(Report.model_validate_json(path.read_text(encoding="utf-8")), edit)
+    before = Report.model_validate_json(path.read_text(encoding="utf-8"))
+    try:
+        report = apply_edit(before, edit)
+    except UnknownHighlight as e:
+        raise HTTPException(status_code=422, detail=str(e)) from e
     write_json_atomic(path, report.model_dump_json(indent=2))
+    # Frames of removed highlights are deleted, so the saved report is all that's kept.
+    kept = {h.frame for h in report.video_highlights}
+    for h in before.video_highlights:
+        if h.frame not in kept and FRAME_NAME.match(h.frame):
+            (path.parent / HIGHLIGHTS_DIR / h.frame).unlink(missing_ok=True)
     return report
+
+
+# <video> and <img> can't send the X-Auth-Token header, so these two routes also accept the
+# token as ?token= (see main.MEDIA_PATH).
+
+
+@router.get("/recordings/{rec_id}/video")
+def get_video(rec_id: str, request: Request) -> FileResponse:
+    """The imported video, with HTTP Range support so the player can seek."""
+    meta = _get(request, rec_id)
+    path = _store(request).dir(rec_id) / meta.video_file
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="The video has not been imported yet")
+    media_type = VIDEO_TYPES.get(path.suffix.lower(), "application/octet-stream")
+    return FileResponse(path, media_type=media_type)
+
+
+@router.get("/recordings/{rec_id}/video-file")
+def get_video_file(rec_id: str, request: Request) -> dict:
+    """Where the video is stored, for Electron to open it in the OS default player."""
+    meta = _get(request, rec_id)
+    path = _store(request).dir(rec_id) / meta.video_file
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="The video has not been imported yet")
+    return {"path": str(path.resolve())}
+
+
+@router.get("/recordings/{rec_id}/frames/{name}")
+def get_frame(rec_id: str, name: str, request: Request) -> FileResponse:
+    _get(request, rec_id)
+    path = _store(request).dir(rec_id) / HIGHLIGHTS_DIR / name
+    if not FRAME_NAME.match(name) or not path.is_file():
+        raise HTTPException(status_code=404, detail="Frame not found")
+    return FileResponse(path, media_type="image/jpeg")
 
 
 @router.delete("/recordings/{rec_id}", status_code=204)
@@ -138,10 +215,35 @@ def delete_recording(rec_id: str, request: Request) -> None:
         raise HTTPException(status_code=404, detail="Recording not found")
 
 
+def _settings_info(s: Settings) -> SettingsInfo:
+    return SettingsInfo(
+        provider=s.ai_provider,
+        has_api_key=bool(s.openai_api_key),
+        transcription_model=s.transcription_model,
+        report_model=s.report_model,
+        video_model=s.video_model,
+        video_analysis_enabled=s.video_analysis_enabled,
+        models=ModelCatalog(
+            transcription=openai_models.TRANSCRIPTION_MODELS,
+            report=openai_models.REPORT_MODELS,
+            video=openai_models.VIDEO_MODELS,
+        ),
+    )
+
+
 @router.get("/settings")
 def get_settings(request: Request) -> SettingsInfo:
+    return _settings_info(_settings(request))
+
+
+@router.put("/settings")
+def put_settings(body: UserSettings, request: Request) -> SettingsInfo:
+    """Models and the video analysis switch; saved to settings.json, used by the next run."""
     s = _settings(request)
-    return SettingsInfo(provider=s.ai_provider, has_api_key=bool(s.openai_api_key))
+    for key, value in body.model_dump().items():
+        setattr(s, key, value)
+    s.save_user_settings()
+    return _settings_info(s)
 
 
 @router.put("/settings/api-key", status_code=204)
