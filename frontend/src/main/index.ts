@@ -2,6 +2,7 @@ import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
 import { join } from 'path'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import icon from '../../resources/icon.png?asset'
+import logo from '../../resources/logo.png?asset'
 import { startBackend, stopBackend, type BackendInfo } from './backend'
 import { apiKeyStatus, pushApiKey, setApiKey } from './apiKey'
 import { exportPdf, openLastExport, type PdfRequest } from './pdf'
@@ -66,7 +67,7 @@ app.whenReady().then(async () => {
   )
 
   ipcMain.handle('pdf:export', (event, req: PdfRequest) =>
-    exportPdf(BrowserWindow.fromWebContents(event.sender), req, backend!)
+    exportPdf(BrowserWindow.fromWebContents(event.sender), req, backend!, logo)
   )
   ipcMain.handle('video:openExternal', async (_e, id: unknown) => {
     // The backend resolves the path, so the renderer can only open imported videos.

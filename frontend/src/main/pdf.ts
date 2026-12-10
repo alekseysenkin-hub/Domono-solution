@@ -1,5 +1,5 @@
 import { randomBytes } from 'crypto'
-import { rm, writeFile } from 'fs/promises'
+import { readFile, rm, writeFile } from 'fs/promises'
 import { join, parse } from 'path'
 import { app, BrowserWindow, dialog, shell } from 'electron'
 import type { BackendInfo } from './backend'
@@ -55,15 +55,27 @@ async function loadFrames(req: PdfRequest, backend: BackendInfo): Promise<Map<st
   return frames
 }
 
+/** The DOMONO logo as a data: URI (the print window only loads data: images). */
+async function loadLogo(path: string): Promise<string> {
+  return `data:image/png;base64,${(await readFile(path)).toString('base64')}`
+}
+
+const section = (n: number, title: string): string =>
+  `<h2><span class="num">${n}</span>${title}</h2>`
+
 export function reportHtml(
   { recording, report }: PdfRequest,
-  frames: Map<string, string> = new Map()
+  frames: Map<string, string> = new Map(),
+  logo = ''
 ): string {
   const events = report.key_events.length
     ? `<table class="grid"><thead><tr><th class="time">Time</th><th>Event</th></tr></thead><tbody>${report.key_events
-        .map((e) => `<tr><td class="time">${esc(e.time)}</td><td>${esc(e.description)}</td></tr>`)
+        .map(
+          (e) =>
+            `<tr><td class="time"><span class="pill">${esc(e.time)}</span></td><td>${esc(e.description)}</td></tr>`
+        )
         .join('')}</tbody></table>`
-    : '<p class="muted">None recorded.</p>'
+    : '<p class="muted empty">None recorded.</p>'
   const participants = report.participants.length
     ? `<table class="grid"><thead><tr><th class="who">Name or role</th><th>Description</th></tr></thead><tbody>${report.participants
         .map(
@@ -71,7 +83,7 @@ export function reportHtml(
             `<tr><td class="who">${esc(p.name_or_role)}</td><td>${esc(p.description)}</td></tr>`
         )
         .join('')}</tbody></table>`
-    : '<p class="muted">None identified.</p>'
+    : '<p class="muted empty">None identified.</p>'
   const highlights = report.video_highlights.length
     ? `<div class="highlights">${report.video_highlights
         .map((h) => {
@@ -79,83 +91,147 @@ export function reportHtml(
           const img = src
             ? `<img src="${src}" alt="">`
             : '<div class="noimg">Image unavailable</div>'
-          return `<figure>${img}<figcaption><b>${esc(h.time)}</b> ${esc(h.description)}</figcaption></figure>`
+          return `<figure><div class="frame">${img}<span class="stamp">${esc(h.time)}</span></div><figcaption>${esc(h.description)}</figcaption></figure>`
         })
         .join('')}</div>`
-    : '<p class="muted">None.</p>'
+    : '<p class="muted empty">None.</p>'
 
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:">
 <title>Incident report: ${esc(recording.original_name)}</title>
 <style>
-  body { font-family: 'Segoe UI', Arial, sans-serif; font-size: 10.5pt; color: #111; margin: 0; }
-  h1 { font-size: 18pt; margin: 0 0 12pt; }
-  h2 { font-size: 12.5pt; margin: 18pt 0 6pt; padding-bottom: 3pt; border-bottom: 1px solid #999;
-       break-after: avoid; }
-  p { margin: 0; line-height: 1.45; white-space: pre-wrap; }
-  .meta { border-collapse: collapse; margin-bottom: 10pt; }
-  .meta td { padding: 2pt 14pt 2pt 0; vertical-align: top; }
-  .meta td:first-child { color: #555; }
-  .notice { border: 1px solid #c9a227; background: #fff8e1; padding: 6pt 8pt; font-size: 9.5pt; }
-  .grid { width: 100%; border-collapse: collapse; }
-  .grid th, .grid td { border: 1px solid #bbb; padding: 4pt 6pt; text-align: left;
-                       vertical-align: top; line-height: 1.4; }
-  .grid th { background: #f0f0f0; }
+  /* Same palette as the app (renderer main.css). */
+  :root { --navy-900: #0b1d35; --navy-700: #12305a; --primary: #1f5fbf; --primary-50: #eef4fd;
+          --primary-100: #dbe7fa; --border: #dde3eb; --text: #16202e; --muted: #64707f; }
+  * { box-sizing: border-box; }
+  body { font-family: 'Segoe UI', Arial, sans-serif; font-size: 10.5pt; color: var(--text);
+         margin: 0; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  p { margin: 0; line-height: 1.5; white-space: pre-wrap; }
+  .muted { color: var(--muted); }
+
+  .masthead { display: flex; align-items: center; justify-content: space-between;
+              padding: 12pt 16pt; border-radius: 8pt; color: #fff;
+              background: radial-gradient(120% 180% at 100% 0%, rgba(80,150,255,.35), transparent 55%),
+                          linear-gradient(100deg, #0b1d35 0%, #12305a 45%, #1f5fbf 100%); }
+  .brand { display: flex; align-items: center; gap: 10pt; }
+  .logo { height: 26pt; width: auto; display: block; }
+  .product { font-weight: 300; font-size: 12pt; color: rgba(255,255,255,.85); padding-left: 8pt;
+             border-left: 1px solid rgba(255,255,255,.35); }
+  .doctype { font-size: 8pt; letter-spacing: .14em; text-transform: uppercase;
+             color: rgba(255,255,255,.8); }
+
+  h1 { font-size: 20pt; font-weight: 650; letter-spacing: -.01em; margin: 16pt 0 10pt; }
+
+  .meta { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1px; margin-bottom: 12pt;
+          border: 1px solid var(--border); border-radius: 6pt; overflow: hidden;
+          background: var(--border); }
+  .meta div { background: #f8fafc; padding: 6pt 9pt; }
+  .meta dt { font-size: 7.5pt; letter-spacing: .08em; text-transform: uppercase;
+             color: var(--muted); font-weight: 600; }
+  .meta dd { margin: 2pt 0 0; font-weight: 600; font-variant-numeric: tabular-nums; }
+
+  .notice { border: 1px solid #f0dca6; border-left: 3pt solid #d99a00; border-radius: 5pt;
+            background: #fff7e3; color: #5c4100; padding: 6pt 9pt; font-size: 9pt; line-height: 1.45; }
+
+  h2 { display: flex; align-items: center; gap: 7pt; font-size: 12.5pt; font-weight: 650;
+       color: var(--navy-700); margin: 20pt 0 8pt; padding-bottom: 5pt;
+       border-bottom: 1.5pt solid var(--primary-100); break-after: avoid; }
+  .num { display: inline-flex; align-items: center; justify-content: center; width: 16pt;
+         height: 16pt; border-radius: 4pt; font-size: 8.5pt; color: #fff;
+         background: linear-gradient(135deg, #1f5fbf, #12305a); }
+  .empty { font-style: italic; }
+
+  .grid { width: 100%; border-collapse: separate; border-spacing: 0;
+          border: 1px solid var(--border); border-radius: 6pt; overflow: hidden; }
+  .grid th, .grid td { padding: 5pt 8pt; text-align: left; vertical-align: top; line-height: 1.4;
+                       border-bottom: 1px solid var(--border); }
+  .grid tbody tr:last-child td { border-bottom: none; }
+  .grid tbody tr:nth-child(even) td { background: #fafbfd; }
+  .grid th { background: var(--primary-50); color: var(--navy-700); font-size: 7.5pt;
+             font-weight: 600; letter-spacing: .08em; text-transform: uppercase; }
   .grid tr { break-inside: avoid; }
-  .time { width: 60pt; white-space: nowrap; font-variant-numeric: tabular-nums; }
-  .who { width: 150pt; }
-  .muted { color: #666; }
-  .highlights { display: grid; grid-template-columns: 1fr 1fr; gap: 10pt 14pt; }
+  .time { width: 66pt; white-space: nowrap; }
+  .who { width: 150pt; font-weight: 600; }
+  .pill { display: inline-block; padding: 0 6pt; border-radius: 99pt; font-size: 9pt;
+          font-weight: 600; font-variant-numeric: tabular-nums; color: var(--navy-700);
+          background: var(--primary-100); }
+
+  .highlights { display: grid; grid-template-columns: 1fr 1fr; gap: 12pt 14pt; }
   figure { margin: 0; break-inside: avoid; }
-  figure img { width: 100%; border: 1px solid #bbb; display: block; }
-  figcaption { font-size: 9.5pt; line-height: 1.35; margin-top: 3pt; }
-  .noimg { border: 1px dashed #bbb; padding: 30pt 0; text-align: center; color: #666; }
-  .transcript { font-size: 9pt; line-height: 1.4; }
-  .signoff { margin-top: 28pt; break-inside: avoid; }
-  .signoff td { padding: 14pt 18pt 0 0; }
-  .line { display: inline-block; width: 170pt; border-bottom: 1px solid #333; }
+  .frame { position: relative; border-radius: 6pt; overflow: hidden; background: #000; }
+  .frame img { width: 100%; display: block; }
+  .stamp { position: absolute; left: 5pt; bottom: 5pt; padding: 0 6pt; border-radius: 99pt;
+           font-size: 8.5pt; font-weight: 600; color: #fff; background: rgba(11,29,53,.82);
+           font-variant-numeric: tabular-nums; }
+  figcaption { font-size: 9.5pt; line-height: 1.4; margin-top: 4pt; }
+  .noimg { padding: 34pt 0; text-align: center; color: #c9d2de; font-size: 9pt; }
+
+  .signoff { margin-top: 24pt; padding: 10pt 14pt 14pt; break-inside: avoid;
+             border: 1px solid var(--border); border-top: 3pt solid var(--primary);
+             border-radius: 6pt; background: #f8fafc; }
+  .signoff h3 { margin: 0 0 4pt; font-size: 8pt; letter-spacing: .1em; text-transform: uppercase;
+                color: var(--navy-700); }
+  .signoff table { border-collapse: collapse; }
+  .signoff td { padding: 14pt 18pt 0 0; color: var(--muted); }
+  .line { display: inline-block; width: 170pt; border-bottom: 1px solid #5a6676; }
+
+  .transcript { font-size: 9pt; line-height: 1.45; padding: 8pt 10pt; border-radius: 6pt;
+                border: 1px solid var(--border); background: #fafbfd; }
 </style></head>
 <body>
+  <header class="masthead">
+    <div class="brand">${logo ? `<img class="logo" src="${logo}" alt="DOMONO">` : '<b>DOMONO</b>'}
+      <span class="product">Incident Reports</span></div>
+    <span class="doctype">Incident report</span>
+  </header>
+
   <h1>Incident Report</h1>
-  <table class="meta">
-    <tr><td>Recording</td><td>${esc(recording.original_name)}</td></tr>
-    <tr><td>Recording length</td><td>${fmtDuration(recording.duration_s)}</td></tr>
-    <tr><td>Imported</td><td>${fmtDate(recording.imported_at)}</td></tr>
-    <tr><td>Report drafted</td><td>${fmtDate(report.created_at)}</td></tr>
-    <tr><td>Last edited</td><td>${fmtDate(report.updated_at)}</td></tr>
-  </table>
+  <dl class="meta">
+    <div><dt>Recording</dt><dd>${esc(recording.original_name)}</dd></div>
+    <div><dt>Recording length</dt><dd>${fmtDuration(recording.duration_s)}</dd></div>
+    <div><dt>Imported</dt><dd>${fmtDate(recording.imported_at)}</dd></div>
+    <div><dt>Report drafted</dt><dd>${fmtDate(report.created_at)}</dd></div>
+    <div><dt>Last edited</dt><dd>${fmtDate(report.updated_at)}</dd></div>
+    <div><dt>Video highlights</dt><dd>${report.video_highlights.length}</dd></div>
+  </dl>
   <div class="notice">Drafted with AI assistance from the recording's audio${
     report.video_highlights.length ? ' and video frames' : ''
   }, then reviewed and edited by staff. Verify important details against the original
     recording.</div>
 
-  <h2>1. Incident summary</h2>
+  ${section(1, 'Incident summary')}
   <p>${esc(report.incident_summary)}</p>
 
-  <h2>2. Key events</h2>
+  ${section(2, 'Key events')}
   ${events}
 
-  <h2>3. Key video highlights</h2>
+  ${section(3, 'Key video highlights')}
   ${highlights}
 
-  <h2>4. Participants</h2>
+  ${section(4, 'Participants')}
   ${participants}
 
-  <table class="signoff">
-    <tr><td>Reviewed by: <span class="line"></span></td>
-        <td>Date: <span class="line" style="width:100pt"></span></td></tr>
-    <tr><td>Signature: <span class="line"></span></td><td></td></tr>
-  </table>
+  <div class="signoff">
+    <h3>Review and sign-off</h3>
+    <table>
+      <tr><td>Reviewed by: <span class="line"></span></td>
+          <td>Date: <span class="line" style="width:100pt"></span></td></tr>
+      <tr><td>Signature: <span class="line"></span></td><td></td></tr>
+    </table>
+  </div>
 
-  <h2>5. Transcript</h2>
+  ${section(5, 'Transcript')}
   <p class="transcript">${esc(report.transcript_text)}</p>
 </body></html>`
 }
 
-const FOOTER = `<div style="font-size:8px;color:#666;width:100%;padding:0 0.6in;display:flex;
-  justify-content:space-between;font-family:Arial,sans-serif"><span class="title"></span>
-  <span>Page <span class="pageNumber"></span> of <span class="totalPages"></span></span></div>`
+// The footer is rendered separately by Chromium: inline styles only, colors need print-color-adjust.
+const FOOTER = `<div style="width:100%;padding:0 0.6in;font-family:'Segoe UI',Arial,sans-serif;
+  -webkit-print-color-adjust:exact"><div style="display:flex;justify-content:space-between;
+  padding-top:5px;border-top:1px solid #dbe7fa;font-size:7.5px;color:#64707f">
+  <span><b style="color:#12305a;letter-spacing:.18em">DOMONO</b>&nbsp;&nbsp;<span class="title"></span></span>
+  <span>Page <b style="color:#12305a"><span class="pageNumber"></span></b> of <span class="totalPages"></span></span></div></div>`
 
 async function renderPdf(html: string): Promise<Buffer> {
   const file = join(app.getPath('temp'), `domono-report-${randomBytes(6).toString('hex')}.html`)
@@ -184,7 +260,8 @@ async function renderPdf(html: string): Promise<Buffer> {
 export async function exportPdf(
   parent: BrowserWindow | null,
   req: PdfRequest,
-  backend: BackendInfo
+  backend: BackendInfo,
+  logoPath: string
 ): Promise<string | null> {
   const opts: Electron.SaveDialogOptions = {
     title: 'Export report as PDF',
@@ -198,7 +275,10 @@ export async function exportPdf(
     ? await dialog.showSaveDialog(parent, opts)
     : await dialog.showSaveDialog(opts)
   if (canceled || !filePath) return null
-  await writeFile(filePath, await renderPdf(reportHtml(req, await loadFrames(req, backend))))
+  await writeFile(
+    filePath,
+    await renderPdf(reportHtml(req, await loadFrames(req, backend), await loadLogo(logoPath)))
+  )
   lastExport = filePath
   return filePath
 }
