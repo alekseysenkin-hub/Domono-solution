@@ -35,6 +35,8 @@ class Transcriber(Protocol):
     # True if segments carry real timestamps. False: the model returns plain text, so the
     # pipeline sends short pieces of audio cut at pauses and times each piece by its offset.
     timestamps: bool
+    # Optional attribute: the longest audio chunk the provider accepts in one request, if shorter
+    # than Settings.chunk_seconds (the pipeline reads it with getattr).
 
     async def transcribe(self, audio: Path) -> list[Segment]:
         """Transcribe one audio file (at most ~25 MB). Times are relative to the file start.

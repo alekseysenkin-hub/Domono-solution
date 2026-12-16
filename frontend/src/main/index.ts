@@ -4,7 +4,7 @@ import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import icon from '../../resources/icon.png?asset'
 import logo from '../../resources/logo.png?asset'
 import { startBackend, stopBackend, type BackendInfo } from './backend'
-import { apiKeyStatus, pushApiKey, setApiKey } from './apiKey'
+import { apiKeyStatus, isProvider, pushApiKeys, setApiKey } from './apiKey'
 import { exportPdf, openLastExport, type PdfRequest } from './pdf'
 
 let backend: BackendInfo | null = null
@@ -53,7 +53,7 @@ app.whenReady().then(async () => {
 
   try {
     backend = await startBackend()
-    await pushApiKey(backend)
+    await pushApiKeys(backend)
   } catch (err) {
     dialog.showErrorBox('Backend failed to start', String(err))
     app.quit()
@@ -62,9 +62,10 @@ app.whenReady().then(async () => {
 
   ipcMain.handle('backend:info', () => backend)
   ipcMain.handle('apiKey:status', () => apiKeyStatus())
-  ipcMain.handle('apiKey:set', (_e, key: unknown) =>
-    setApiKey(backend!, typeof key === 'string' ? key : null)
-  )
+  ipcMain.handle('apiKey:set', (_e, provider: unknown, key: unknown) => {
+    if (!isProvider(provider)) throw new Error('Unknown AI provider')
+    return setApiKey(backend!, provider, typeof key === 'string' ? key : null)
+  })
 
   ipcMain.handle('pdf:export', (event, req: PdfRequest) =>
     exportPdf(BrowserWindow.fromWebContents(event.sender), req, backend!, logo)

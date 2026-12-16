@@ -1,6 +1,12 @@
 import { useEffect, useState } from 'react'
 import { errorMessage, getSettings, saveSettings } from '../api'
-import type { BackendSettings, ModelOption, UserSettings } from '../types'
+import {
+  PROVIDER_LABEL,
+  type BackendSettings,
+  type CloudProvider,
+  type ModelOption,
+  type UserSettings
+} from '../types'
 
 type KeyStatus = Awaited<ReturnType<typeof window.api.apiKeyStatus>>
 
@@ -18,6 +24,7 @@ export default function SettingsDialog({ onClose }: Props): React.JSX.Element {
   const [prefs, setPrefs] = useState<UserSettings | null>(null)
   const [prefsState, setPrefsState] = useState<'idle' | 'saving' | 'saved'>('idle')
   const [prefsError, setPrefsError] = useState<string | null>(null)
+  const [switching, setSwitching] = useState(false)
 
   useEffect(() => {
     window.api.apiKeyStatus().then(setStatus)
@@ -54,11 +61,35 @@ export default function SettingsDialog({ onClose }: Props): React.JSX.Element {
     }
   }
 
+  /** Saved at once (alone: other unsaved changes stay unsaved), so the key below matches it. */
+  const chooseProvider = async (provider: CloudProvider): Promise<void> => {
+    if (!backend || !prefs || provider === backend.cloud_provider) return
+    setSwitching(true)
+    setPrefsError(null)
+    try {
+      const s = await saveSettings({ ...pickPrefs(backend), cloud_provider: provider })
+      setBackend(s)
+      setPrefs({ ...prefs, cloud_provider: s.cloud_provider })
+      setKey('')
+      setError(null)
+      setChanged(true)
+    } catch (e) {
+      setPrefsError(errorMessage(e))
+    } finally {
+      setSwitching(false)
+    }
+  }
+
+  const provider = backend?.cloud_provider ?? 'openai'
+  const label = PROVIDER_LABEL[provider]
+  const keyStatus = status?.keys[provider]
+  const keyPrefix = provider === 'openrouter' ? 'sk-or-' : 'sk-'
+
   const save = async (value: string | null): Promise<void> => {
     setSaving(true)
     setError(null)
     try {
-      setStatus(await window.api.setApiKey(value))
+      setStatus(await window.api.setApiKey(provider, value))
       setKey('')
       setChanged(true)
     } catch (e) {
@@ -78,19 +109,51 @@ export default function SettingsDialog({ onClose }: Props): React.JSX.Element {
       >
         <h2 id="settings-title">Settings</h2>
         <div className="modal__body">
-          <h3>OpenAI API key</h3>
+          <h3>AI provider</h3>
+          {backend ? (
+            <>
+              <div className="tabs tabs--choice" role="radiogroup" aria-label="AI provider">
+                {(Object.keys(PROVIDER_LABEL) as CloudProvider[]).map((p) => (
+                  <button
+                    key={p}
+                    type="button"
+                    role="radio"
+                    aria-checked={provider === p}
+                    className={`tab${provider === p ? ' tab--active' : ''}`}
+                    disabled={switching}
+                    onClick={() => chooseProvider(p)}
+                  >
+                    {PROVIDER_LABEL[p]}
+                  </button>
+                ))}
+              </div>
+              <p className="muted hint">
+                {provider === 'openrouter'
+                  ? "Requests go to OpenRouter (openrouter.ai), which passes them on to OpenAI's models. " +
+                    'It is asked to use only providers that do not store or train on the data.'
+                  : 'Requests go straight to the OpenAI API.'}
+                {backend.provider === 'fake' && ' Demo mode is on, so nothing is sent for now.'}
+              </p>
+            </>
+          ) : (
+            !prefsError && <p className="muted">Loading…</p>
+          )}
+
+          <h3>{label} API key</h3>
           <p className="muted">
             Used to transcribe the audio, analyze the video and generate reports. Only the audio
-            track and, with video analysis on, still frames of the video are sent to OpenAI, over an
-            encrypted connection; the video itself is never uploaded. The key is stored encrypted
+            track and, with video analysis on, still frames of the video are sent to {label}, over
+            an encrypted connection; the video itself is never uploaded. The key is stored encrypted
             for your Windows account.
           </p>
           <p>
             Current key:{' '}
-            {status === null ? (
+            {keyStatus === undefined ? (
               '…'
-            ) : status.hasKey ? (
-              <code>sk-…{status.hint}</code>
+            ) : keyStatus.hasKey ? (
+              <code>
+                {keyPrefix}…{keyStatus.hint}
+              </code>
             ) : (
               <em>not set</em>
             )}
@@ -107,15 +170,15 @@ export default function SettingsDialog({ onClose }: Props): React.JSX.Element {
               type="password"
               autoComplete="off"
               spellCheck={false}
-              placeholder="sk-..."
-              aria-label="OpenAI API key"
+              placeholder={`${keyPrefix}...`}
+              aria-label={`${label} API key`}
               value={key}
               onChange={(e) => setKey(e.target.value)}
             />
             <button className="btn btn--primary" type="submit" disabled={saving || !key.trim()}>
               Save key
             </button>
-            {status?.hasKey && (
+            {keyStatus?.hasKey && (
               <button className="btn" type="button" disabled={saving} onClick={() => save(null)}>
                 Remove
               </button>
@@ -135,7 +198,7 @@ export default function SettingsDialog({ onClose }: Props): React.JSX.Element {
                   checked={prefs.video_analysis_enabled}
                   onChange={(e) => setPref({ video_analysis_enabled: e.target.checked })}
                 />
-                Add key video highlights to reports (sends still frames of the video to OpenAI)
+                Add key video highlights to reports (sends still frames of the video to {label})
               </label>
               <p className="muted hint">
                 About one frame every 5 seconds, reduced to 768 pixels, and fewer where nothing
@@ -143,6 +206,13 @@ export default function SettingsDialog({ onClose }: Props): React.JSX.Element {
               </p>
 
               <h3>Models</h3>
+              {provider === 'openrouter' && (
+                <p className="muted hint">
+                  OpenRouter is sent the same models as <code>openai/&lt;model id&gt;</code>. To use
+                  another vendor&apos;s model, choose &ldquo;Other model…&rdquo; and type its full
+                  OpenRouter id, such as <code>vendor/model</code>.
+                </p>
+              )}
               <ModelSelect
                 label="Transcription"
                 value={prefs.transcription_model}
@@ -194,6 +264,7 @@ export default function SettingsDialog({ onClose }: Props): React.JSX.Element {
 }
 
 const pickPrefs = (s: UserSettings): UserSettings => ({
+  cloud_provider: s.cloud_provider,
   transcription_model: s.transcription_model,
   report_model: s.report_model,
   video_model: s.video_model,

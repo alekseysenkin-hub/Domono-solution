@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
-import type { ApiKeyStatus } from '../main/apiKey'
+import type { ApiKeyStatus, Provider } from '../main/apiKey'
 import type { PdfRequest } from '../main/pdf'
 
 const api = {
@@ -8,8 +8,9 @@ const api = {
   /** Absolute path of a drag-and-dropped File (File.path no longer exists in Electron 32+). */
   pathForFile: (file: File): string => webUtils.getPathForFile(file),
   apiKeyStatus: (): Promise<ApiKeyStatus> => ipcRenderer.invoke('apiKey:status'),
-  /** Store the OpenAI key encrypted (null removes it). It cannot be read back. */
-  setApiKey: (key: string | null): Promise<ApiKeyStatus> => ipcRenderer.invoke('apiKey:set', key),
+  /** Store a provider's API key encrypted (null removes it). It cannot be read back. */
+  setApiKey: (provider: Provider, key: string | null): Promise<ApiKeyStatus> =>
+    ipcRenderer.invoke('apiKey:set', provider, key),
   /** Shows a save dialog and writes the PDF. Resolves to the saved path, or null if cancelled. */
   exportPdf: (req: PdfRequest): Promise<string | null> => ipcRenderer.invoke('pdf:export', req),
   openLastExport: (): Promise<void> => ipcRenderer.invoke('pdf:openLast'),

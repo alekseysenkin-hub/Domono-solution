@@ -1,5 +1,6 @@
 """OpenAI models offered in Settings. Any other model id can be typed in as a custom value.
 
+The same list is used with OpenRouter, which serves OpenAI's models as "openai/<id>".
 No SDK import here: the API serves this list to the UI.
 """
 
@@ -52,7 +53,14 @@ VIDEO_MODELS = [
 ]
 
 
+def openrouter_model(model: str) -> str:
+    """OpenRouter id of a model: "gpt-6-luna" -> "openai/gpt-6-luna". An id that already names
+    its vendor (custom ids such as "openai/gpt-6-sol") is sent as is."""
+    return model if "/" in model else f"openai/{model}"
+
+
 def timestamp_mode(model: str) -> TimestampMode:
+    model = model.rsplit("/", 1)[-1]  # "openai/whisper-1" -> "whisper-1"
     if "diarize" in model:
         return "diarized"
     if model.startswith("whisper"):

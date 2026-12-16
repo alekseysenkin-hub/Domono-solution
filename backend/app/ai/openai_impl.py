@@ -1,6 +1,7 @@
-"""OpenAI adapter: the only module that imports the openai SDK."""
+"""OpenAI adapter, also used for OpenRouter: the only module that imports the openai SDK."""
 
 import base64
+import json
 from pathlib import Path
 
 import httpx2
@@ -15,21 +16,29 @@ from .interfaces import (
     Segment,
     VideoDraft,
 )
-from .openai_models import timestamp_mode
+from .openai_models import openrouter_model, timestamp_mode
+
+OPENROUTER_URL = "https://openrouter.ai/api/v1"
+# OpenRouter request option: route only to providers that don't store or train on prompts.
+OPENROUTER_PROVIDER = {"data_collection": "deny"}
 
 
-def _to_ai_error(e: openai.OpenAIError) -> AIError:
+def _to_ai_error(e: openai.OpenAIError, service: str = "OpenAI") -> AIError:
     if isinstance(e, openai.AuthenticationError):
-        return AIError("OpenAI rejected the API key. Check it in Settings, then click Retry.")
+        return AIError(f"{service} rejected the API key. Check it in Settings, then click Retry.")
     if isinstance(e, openai.PermissionDeniedError):
-        return AIError(f"OpenAI denied access: {e.message}")
+        return AIError(f"{service} denied access: {e.message}")
     if isinstance(e, openai.RateLimitError):
-        return AIError(f"OpenAI rate limit or quota exceeded: {e.message}")
+        return AIError(f"{service} rate limit or quota exceeded: {e.message}")
     if isinstance(e, openai.APITimeoutError | openai.APIConnectionError):
-        return AIError("Could not reach OpenAI. Check the internet connection, then click Retry.")
+        return AIError(
+            f"Could not reach {service}. Check the internet connection, then click Retry."
+        )
     if isinstance(e, openai.APIStatusError):
-        return AIError(f"OpenAI error {e.status_code}: {e.message}")
-    return AIError(f"OpenAI error: {e}")
+        if e.status_code == 402:
+            return AIError(f"{service}: not enough credits on the account ({e.message})")
+        return AIError(f"{service} error {e.status_code}: {e.message}")
+    return AIError(f"{service} error: {e}")
 
 
 def _client(
@@ -45,7 +54,50 @@ def _client(
     )
 
 
-class OpenAITranscriber:
+class _Adapter:
+    """Talks to OpenAI, or to OpenRouter's OpenAI-compatible API with the same models."""
+
+    def __init__(
+        self,
+        api_key: str,
+        model: str,
+        base_url: str | None,
+        http_client: httpx2.AsyncClient | None,
+        max_retries: int,
+        openrouter: bool,
+    ):
+        self.openrouter = openrouter
+        self.service = "OpenRouter" if openrouter else "OpenAI"
+        self.model = openrouter_model(model) if openrouter else model
+        self.name = f"openrouter/{self.model}" if openrouter else f"openai/{model}"
+        if openrouter and base_url is None:
+            base_url = OPENROUTER_URL
+        self._client = _client(api_key, base_url, http_client, max_retries)
+
+    async def _parse[T](self, messages: list[dict], schema: type[T], what: str) -> T:
+        """Chat completion with Structured Outputs; every failure becomes a user-facing AIError."""
+        extra = {"provider": OPENROUTER_PROVIDER} if self.openrouter else None
+        try:
+            completion = await self._client.chat.completions.parse(
+                model=self.model, messages=messages, response_format=schema, extra_body=extra
+            )
+        except openai.LengthFinishReasonError as e:
+            raise AIError(f"The AI response was cut off before {what} was complete.") from e
+        except openai.ContentFilterFinishReasonError as e:
+            raise AIError(f"The AI content filter blocked {what} for this recording.") from e
+        except openai.OpenAIError as e:
+            raise _to_ai_error(e, self.service) from e
+        if not completion.choices:
+            raise AIError(f"The AI model returned an empty answer for {what}.")
+        message = completion.choices[0].message
+        if message.refusal:
+            raise AIError(f"The AI model declined to write {what}: {message.refusal}")
+        if message.parsed is None:
+            raise AIError(f"The AI model returned an empty answer for {what}.")
+        return message.parsed
+
+
+class OpenAITranscriber(_Adapter):
     """Speech to text. How times are obtained depends on the model (see openai_models)."""
 
     def __init__(
@@ -55,56 +107,100 @@ class OpenAITranscriber:
         base_url: str | None = None,
         http_client: httpx2.AsyncClient | None = None,
         max_retries: int = 4,
+        openrouter: bool = False,
     ):
-        self.model = model
-        self.name = f"openai/{model}"
+        super().__init__(api_key, model, base_url, http_client, max_retries, openrouter)
         self.mode = timestamp_mode(model)
         self.timestamps = self.mode != "text"
-        self._client = _client(api_key, base_url, http_client, max_retries)
+        # OpenRouter stops waiting for the upstream provider after 60 s, so it gets shorter
+        # chunks than the 10 min used with OpenAI.
+        self.max_chunk_seconds = 300 if openrouter else None
 
     async def transcribe(self, audio: Path) -> list[Segment]:
         file = (audio.name, audio.read_bytes())
-        transcriptions = self._client.audio.transcriptions
         try:
-            if self.mode == "segments":
-                resp = await transcriptions.create(
-                    model=self.model,
-                    file=file,
-                    language="en",
-                    # verbose_json is what returns per-segment timestamps.
-                    response_format="verbose_json",
-                    timestamp_granularities=["segment"],
-                )
-                segments = [
-                    Segment(start=s.start, end=s.end, text=s.text) for s in resp.segments or []
-                ]
-            elif self.mode == "diarized":
-                resp = await transcriptions.create(
-                    model=self.model,
-                    file=file,
-                    language="en",
-                    response_format="diarized_json",
-                    chunking_strategy="auto",  # required for audio longer than 30 s
-                )
-                segments = [
-                    Segment(start=s.start, end=s.end, text=s.text, speaker=f"Speaker {s.speaker}")
-                    for s in resp.segments or []
-                ]
+            if self.openrouter:
+                segments = await self._openrouter(file)
             else:
-                resp = await transcriptions.create(
-                    model=self.model, file=file, language="en", response_format="json"
-                )
-                segments = [Segment(start=0.0, end=0.0, text=resp.text)]
+                segments = await self._openai(file)
         except openai.OpenAIError as e:
-            raise _to_ai_error(e) from e
+            raise _to_ai_error(e, self.service) from e
         return [
             seg.model_copy(update={"text": seg.text.strip()})
             for seg in segments
             if seg.text.strip()
         ]
 
+    async def _openai(self, file: tuple[str, bytes]) -> list[Segment]:
+        transcriptions = self._client.audio.transcriptions
+        if self.mode == "segments":
+            resp = await transcriptions.create(
+                model=self.model,
+                file=file,
+                language="en",
+                # verbose_json is what returns per-segment timestamps.
+                response_format="verbose_json",
+                timestamp_granularities=["segment"],
+            )
+            return [Segment(start=s.start, end=s.end, text=s.text) for s in resp.segments or []]
+        if self.mode == "diarized":
+            resp = await transcriptions.create(
+                model=self.model,
+                file=file,
+                language="en",
+                response_format="diarized_json",
+                chunking_strategy="auto",  # required for audio longer than 30 s
+            )
+            return [
+                Segment(start=s.start, end=s.end, text=s.text, speaker=f"Speaker {s.speaker}")
+                for s in resp.segments or []
+            ]
+        resp = await transcriptions.create(
+            model=self.model, file=file, language="en", response_format="json"
+        )
+        return [Segment(start=0.0, end=0.0, text=resp.text)]
 
-class OpenAIReportGenerator:
+    async def _openrouter(self, file: tuple[str, bytes]) -> list[Segment]:
+        """OpenRouter's /audio/transcriptions: OpenAI-style multipart, but segment times come
+        only from verbose_json, and speakers from its own `diarize` flag (no diarized_json).
+        Its own options go in multipart fields, nested objects as JSON strings."""
+        extra: dict[str, str] = {"provider": json.dumps(OPENROUTER_PROVIDER)}
+        if self.mode == "text":
+            resp = await self._client.audio.transcriptions.create(
+                model=self.model,
+                file=file,
+                language="en",
+                response_format="json",
+                extra_body=extra,
+            )
+            return [Segment(start=0.0, end=0.0, text=resp.text)]
+        if self.mode == "diarized":
+            extra["diarize"] = "true"
+        resp = await self._client.audio.transcriptions.create(
+            model=self.model,
+            file=file,
+            language="en",
+            response_format="verbose_json",
+            timestamp_granularities=["segment"],
+            extra_body=extra,
+        )
+        return [
+            Segment(start=s.start, end=s.end, text=s.text, speaker=_speaker(s))
+            for s in resp.segments or []
+        ]
+
+
+def _speaker(segment) -> str | None:
+    """OpenRouter's speaker label on a verbose_json segment: "A", or a number from 0."""
+    speaker = getattr(segment, "speaker", None)
+    if speaker is None or speaker == "":
+        return None
+    if isinstance(speaker, int) and 0 <= speaker < 26:
+        speaker = chr(ord("A") + speaker)
+    return f"Speaker {speaker}"
+
+
+class OpenAIReportGenerator(_Adapter):
     """Chat model with Structured Outputs: the reply is validated against ReportDraft."""
 
     def __init__(
@@ -114,44 +210,19 @@ class OpenAIReportGenerator:
         base_url: str | None = None,
         http_client: httpx2.AsyncClient | None = None,
         max_retries: int = 4,
+        openrouter: bool = False,
     ):
-        self.model = model
-        self.name = f"openai/{model}"
-        self._client = _client(api_key, base_url, http_client, max_retries)
+        super().__init__(api_key, model, base_url, http_client, max_retries, openrouter)
 
     async def extract(self, transcript: str, part: int, parts: int) -> ReportDraft:
-        return await self._parse(prompts.extract_messages(transcript, part, parts))
+        messages = prompts.extract_messages(transcript, part, parts)
+        return await self._parse(messages, ReportDraft, "the report")
 
     async def merge(self, partials: list[ReportDraft]) -> ReportDraft:
-        return await self._parse(prompts.merge_messages(partials))
-
-    async def _parse(self, messages: list[dict]) -> ReportDraft:
-        return await _parse(self._client, self.model, messages, ReportDraft, "the report")
+        return await self._parse(prompts.merge_messages(partials), ReportDraft, "the report")
 
 
-async def _parse[T](
-    client: openai.AsyncOpenAI, model: str, messages: list[dict], schema: type[T], what: str
-) -> T:
-    """Chat completion with Structured Outputs; every failure becomes a user-facing AIError."""
-    try:
-        completion = await client.chat.completions.parse(
-            model=model, messages=messages, response_format=schema
-        )
-    except openai.LengthFinishReasonError as e:
-        raise AIError(f"The AI response was cut off before {what} was complete.") from e
-    except openai.ContentFilterFinishReasonError as e:
-        raise AIError(f"OpenAI's content filter blocked {what} for this recording.") from e
-    except openai.OpenAIError as e:
-        raise _to_ai_error(e) from e
-    message = completion.choices[0].message
-    if message.refusal:
-        raise AIError(f"The AI model declined to write {what}: {message.refusal}")
-    if message.parsed is None:
-        raise AIError(f"The AI model returned an empty answer for {what}.")
-    return message.parsed
-
-
-class OpenAIVideoAnalyzer:
+class OpenAIVideoAnalyzer(_Adapter):
     """Vision chat model: frames go out as base64 JPEG images, never as video."""
 
     def __init__(
@@ -162,11 +233,10 @@ class OpenAIVideoAnalyzer:
         detail: str = "high",
         http_client: httpx2.AsyncClient | None = None,
         max_retries: int = 4,
+        openrouter: bool = False,
     ):
-        self.model = model
-        self.name = f"openai/{model}"
+        super().__init__(api_key, model, base_url, http_client, max_retries, openrouter)
         self.detail = detail
-        self._client = _client(api_key, base_url, http_client, max_retries)
 
     async def analyze(
         self, frames: list[FrameRef], context: str, part: int, parts: int
@@ -185,5 +255,5 @@ class OpenAIVideoAnalyzer:
             {"role": "system", "content": prompts.video_system(len(frames))},
             {"role": "user", "content": content},
         ]
-        draft = await _parse(self._client, self.model, messages, VideoDraft, "the video analysis")
+        draft = await self._parse(messages, VideoDraft, "the video analysis")
         return draft.highlights

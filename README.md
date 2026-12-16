@@ -7,7 +7,8 @@ the report, then export it to PDF.
 
 The app is an Electron shell with a React UI and a local Python (FastAPI) backend. Everything is
 stored on the user's machine. Speech-to-text, the language model and video analysis are provided
-by the OpenAI API, behind internal interfaces so another provider can be swapped in.
+by OpenAI models, called either through the OpenAI API or through OpenRouter (chosen in
+Settings). They sit behind internal interfaces, so another provider can be swapped in.
 
 - [Using the app](#using-the-app)
 - [What is sent to the cloud](#what-is-sent-to-the-cloud)
@@ -28,7 +29,8 @@ by the OpenAI API, behind internal interfaces so another provider can be swapped
 1. Install with `domono-incident-reports-1.0.0-setup.exe`. It is a per-user install that does
    not need admin rights. The installer is unsigned, so Windows SmartScreen asks for
    confirmation.
-2. Open **Settings**, enter an OpenAI API key, and choose the models if the defaults don't suit.
+2. Open **Settings**, choose the AI provider (OpenAI or OpenRouter), enter that provider's API
+   key, and choose the models if the defaults don't suit.
 3. Drag video files onto the window, or click **Browse…**. Files can come straight from the
    mounted camera drive.
 4. Each recording goes through *Importing → Extracting audio → Transcribing → Analyzing video →
@@ -44,7 +46,7 @@ reviewed against the recording before it is used.
 
 ## What is sent to the cloud
 
-| Data | Sent to OpenAI? |
+| Data | Sent to the AI provider? |
 | --- | --- |
 | The video file / video stream | **Never** |
 | Audio track | Yes: mono 16 kHz MP3 pieces, for transcription |
@@ -59,6 +61,11 @@ wording ("only the audio is sent"), so it was made a switch.
 The OpenAI API does not train on API data by default. For zero data retention or US data
 residency, configure the OpenAI project/organization. A US endpoint can be set with
 `DOMONO_OPENAI_BASE_URL`.
+
+With **OpenRouter**, requests go to openrouter.ai, which forwards them to a provider serving the
+chosen model. Every request asks OpenRouter to use only providers that don't store or train on
+the data (`provider.data_collection: "deny"`). Zero data retention and the account's own logging
+settings are configured in the OpenRouter account.
 
 ## Processing workflow
 
@@ -222,8 +229,8 @@ The report sections are:
 
 | Situation | What happens |
 | --- | --- |
-| No API key | The job fails before any work, with "No OpenAI API key is set. Add it in Settings, then click Retry." |
-| Wrong key | "OpenAI rejected the API key. Check it in Settings, then click Retry." |
+| No API key | The job fails before any work, with "No OpenAI API key is set. Add it in Settings, then click Retry." (or "No OpenRouter API key…") |
+| Wrong key | "OpenAI rejected the API key. Check it in Settings, then click Retry." (messages name OpenRouter when it is the provider) |
 | No internet / timeout | The SDK retries connection errors, timeouts, 429 and 5xx responses up to 4 times with backoff (10-minute request timeout). After that: "Could not reach OpenAI. Check the internet connection, then click Retry." |
 | Rate limit or quota | "OpenAI rate limit or quota exceeded: …" |
 | One piece fails | The other pieces are cancelled and the recording fails with that error. Nothing is saved, so a Retry transcribes again. |
@@ -323,6 +330,7 @@ and the UI can never read it back.
 
 | Setting | Default | Options in the list (any other model id can be typed in) |
 | --- | --- | --- |
+| AI provider | OpenAI | OpenAI, OpenRouter (each with its own key) |
 | Transcription model | `whisper-1` | `whisper-1`, `gpt-transcribe`, `gpt-4o-transcribe-diarize` |
 | Report model | `gpt-5.4-mini` | `gpt-5.4-mini`, `gpt-6-luna`, `gpt-6-sol` |
 | Video analysis model | `gpt-6-luna` | `gpt-6-luna`, `gpt-6-sol`, `gpt-5.4-mini` |
@@ -336,12 +344,26 @@ and the UI can never read it back.
 Report and video models must support Structured Outputs. Video models must also accept image
 input.
 
+**OpenRouter** uses the same model list: the app requests `openai/<model id>` (for example
+`openai/gpt-6-luna`). A custom id that already contains a `/` is sent as typed, so other vendors'
+models on OpenRouter can be entered under "Other model…". Differences from the OpenAI API:
+
+- Segment timestamps come from `verbose_json`. Speaker labels for the diarize model use
+  OpenRouter's `diarize` flag, because OpenRouter has no `diarized_json`.
+- Audio goes out in 5-minute pieces instead of 10, because OpenRouter waits at most 60 s for the
+  upstream provider.
+- Error messages name OpenRouter, and a 402 response says the account is out of credits.
+- These requests were tested against a local mock only; `openai/gpt-transcribe`,
+  `openai/gpt-4o-transcribe-diarize` and the GPT-6 models still need a check with a real
+  OpenRouter key.
+
 Environment variables set the defaults. Values saved in Settings take precedence.
 
 | Variable | Purpose |
 | --- | --- |
-| `DOMONO_AI_PROVIDER` | `openai` (default) or `fake`: offline demo mode with placeholder results and no network |
+| `DOMONO_AI_PROVIDER` | `openai` (default) or `openrouter` set the default provider; `fake` is an offline demo mode with placeholder results and no network, which overrides the saved provider |
 | `DOMONO_OPENAI_BASE_URL` | Alternative endpoint, for example a US data-residency URL or a local mock |
+| `DOMONO_OPENROUTER_BASE_URL` | Alternative OpenRouter endpoint (default `https://openrouter.ai/api/v1`), for example a local mock |
 | `DOMONO_TRANSCRIPTION_MODEL`, `DOMONO_REPORT_MODEL`, `DOMONO_VIDEO_MODEL` | Default models |
 | `DOMONO_VIDEO_ANALYSIS` | `0` turns video analysis off by default |
 | `DOMONO_VIDEO_DETAIL` | Image `detail` sent to the vision model (default `high`) |
@@ -403,7 +425,7 @@ backend/                 Python FastAPI backend
   app/media.py           ffmpeg: probe, audio extraction, pause cutting, frame sampling
   app/video.py           batching, highlight selection (provider-agnostic)
   app/report.py          windowing, merge, report model and edits (provider-agnostic)
-  app/ai/                provider interfaces; OpenAI and offline fake implementations; prompts
+  app/ai/                provider interfaces; OpenAI (also used for OpenRouter) and offline fake implementations; prompts
   scripts/               frame sampling experiment
   tests/
 frontend/                Electron + React (electron-vite)

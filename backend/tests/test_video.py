@@ -411,7 +411,9 @@ def test_settings_are_saved_and_reloaded(tmp_path):
         assert s["video_model"] == "gpt-6-luna" and s["video_analysis_enabled"] is True
         assert [m["id"] for m in s["models"]["video"]][0] == "gpt-6-luna"
         assert "whisper-1" in [m["id"] for m in s["models"]["transcription"]]
+        assert s["cloud_provider"] == "openai"
         body = {
+            "cloud_provider": "openrouter",
             "transcription_model": "gpt-transcribe",
             "report_model": "gpt-6-sol",
             "video_model": "my-custom:model-1",
@@ -420,11 +422,14 @@ def test_settings_are_saved_and_reloaded(tmp_path):
         assert c.put("/settings", json=body).status_code == 200
         bad = {**body, "video_model": "bad model id"}
         assert c.put("/settings", json=bad).status_code == 422
+        assert c.put("/settings", json={**body, "cloud_provider": "acme"}).status_code == 422
     assert json.loads((data / "settings.json").read_text()) == body
     with make_client(data) as c:
         s = c.get("/settings").json()
         assert {k: s[k] for k in body} == body
         assert c.app.state.settings.report_model == "gpt-6-sol"
+        # DOMONO_AI_PROVIDER=fake wins over the saved provider.
+        assert s["provider"] == "fake"
 
 
 # --- OpenAI vision adapter ----------------------------------------------------------------------

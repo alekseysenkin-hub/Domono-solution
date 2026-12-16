@@ -122,8 +122,17 @@ export interface ModelOption {
   note: string
 }
 
+/** Cloud AI services. OpenRouter serves the same OpenAI models (as "openai/<id>"). */
+export type CloudProvider = 'openai' | 'openrouter'
+
+export const PROVIDER_LABEL: Record<CloudProvider, string> = {
+  openai: 'OpenAI',
+  openrouter: 'OpenRouter'
+}
+
 /** Chosen in Settings and saved by the backend (settings.json). */
 export interface UserSettings {
+  cloud_provider: CloudProvider
   transcription_model: string
   report_model: string
   video_model: string
@@ -131,7 +140,7 @@ export interface UserSettings {
 }
 
 export interface BackendSettings extends UserSettings {
-  provider: string
-  has_api_key: boolean
+  provider: CloudProvider | 'fake' // in use; 'fake' only with DOMONO_AI_PROVIDER=fake
+  has_api_key: boolean // for cloud_provider
   models: { transcription: ModelOption[]; report: ModelOption[]; video: ModelOption[] }
 }

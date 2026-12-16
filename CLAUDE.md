@@ -67,10 +67,22 @@ A **prototype** Windows desktop app for DOMONO's body-worn camera. It turns the 
 
 - `backend/app/ai/interfaces.py` defines `Transcriber`, `Segment`, `Transcript`, and `AIError`. An `AIError` message is shown to the user as-is.
 - `ai/openai_impl.py` is the only module that imports `openai`. It maps SDK exceptions to `AIError`. The SDK itself retries 429s, 5xx responses and connection errors.
+- **OpenRouter** is the second cloud provider. It reuses the same adapter classes with `openrouter=True` (`_Adapter`):
+  - The base URL is `https://openrouter.ai/api/v1`, or `DOMONO_OPENROUTER_BASE_URL`.
+  - It offers the same model list, sent as `openai/<id>` (`openai_models.openrouter_model`); ids that already contain `/` pass through. `timestamp_mode` strips the vendor prefix.
+  - Every request sends `provider: {"data_collection": "deny"}`. In the multipart transcription request, OpenRouter options are form fields, with nested objects as JSON strings.
+  - Transcription uses `verbose_json` for segment times. The diarize model gets `diarize=true` instead of `diarized_json`, which OpenRouter doesn't have.
+  - `max_chunk_seconds = 300`, because OpenRouter waits at most 60 s upstream. The pipeline caps `chunk_seconds` with the transcriber's optional `max_chunk_seconds`.
+- Provider selection:
+  - `Settings.cloud_provider` (`openai`/`openrouter`) is saved in `settings.json` like the models.
+  - `Settings.ai_provider == "fake"` (env) overrides it; `Settings.provider` is the provider actually in use, and `Settings.api_key` is the key of the chosen provider.
+  - Each provider has its own key: `openai_api_key`/`openrouter_api_key`, set with `PUT /settings/api-key {api_key, provider}`.
+  - Electron stores the keys as `userData/<provider>-key.bin` and pushes both at startup.
 - `ai/fake_impl.py` produces placeholder segments with no network access.
-- `ai.make_transcriber(settings)` picks the provider. Tests override it through `app.state.pipeline.transcriber_factory`.
+- `ai.make_transcriber(settings)` (and the other factories) picks the provider. Tests override it through `app.state.pipeline.transcriber_factory`.
 - These environment variables are read by `config.Settings`:
-  - `DOMONO_AI_PROVIDER`: `openai` (default) or `fake`, for demos with no key.
+  - `DOMONO_AI_PROVIDER`: `openai` (default) or `openrouter` sets the default provider; `fake` is for demos with no key and wins over the saved provider.
+  - `DOMONO_OPENROUTER_BASE_URL`: for example a local mock.
   - `DOMONO_OPENAI_BASE_URL`: for example a US data-residency endpoint, or a local mock.
   - `DOMONO_TRANSCRIPTION_MODEL`: default `whisper-1` (deprecated by OpenAI, shuts down 2027-02-26).
   - `DOMONO_VIDEO_MODEL` (default `gpt-6-luna`), `DOMONO_VIDEO_ANALYSIS` (`0` turns it off), `DOMONO_VIDEO_DETAIL` (image `detail`, default `high`).
@@ -102,8 +114,8 @@ A **prototype** Windows desktop app for DOMONO's body-worn camera. It turns the 
 - Electron's `video:openExternal` IPC opens a video the built-in player can't decode in the OS default player; the path comes from `GET /recordings/{id}/video-file`.
 - The PDF embeds highlight frames as `data:` URIs fetched by the main process (`pdf.ts` `loadFrames`), since the print window has no network or scripts.
 - The tests (`tests/conftest.py`) use the `fake` provider. `tests/test_openai_adapter.py` and `tests/test_video.py` exercise the real SDK path with an `httpx2.MockTransport`.
-- The OpenAI key is handled in `frontend/src/main/apiKey.ts`:
-  - It is encrypted with Electron `safeStorage` and stored at `userData/openai-key.bin`.
+- The API keys (OpenAI and OpenRouter, one file each) are handled in `frontend/src/main/apiKey.ts`:
+  - Each is encrypted with Electron `safeStorage` and stored at `userData/<provider>-key.bin`. In dev runs that is the real `~/.config/domono-incident-reports`, so remove test keys afterwards.
   - The main process pushes it to the backend at startup and on every change (`PUT /settings/api-key`). The backend keeps it in memory only.
   - The renderer can set or remove the key, but it can never read it back. It only sees `hasKey` and the last 4 characters.
 

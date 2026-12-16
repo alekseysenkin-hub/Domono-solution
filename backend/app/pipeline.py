@@ -164,7 +164,10 @@ class Pipeline:
 
     async def _transcript(self, rec_id: str, transcriber: Transcriber) -> Transcript:
         audio_dir = self.store.dir(rec_id) / "audio"
-        chunks = await self._extract(rec_id, audio_dir, transcriber.timestamps)
+        chunk_s = self.settings.chunk_seconds
+        if limit := getattr(transcriber, "max_chunk_seconds", None):
+            chunk_s = min(chunk_s, limit)
+        chunks = await self._extract(rec_id, audio_dir, transcriber.timestamps, chunk_s)
         segments = await self._transcribe(rec_id, transcriber, chunks)
         transcript = self._save_transcript(
             rec_id, transcriber.name, segments, approximate=not transcriber.timestamps
@@ -188,7 +191,9 @@ class Pipeline:
         )
         return transcript
 
-    async def _extract(self, rec_id: str, audio_dir, timestamps: bool) -> list[media.AudioChunk]:
+    async def _extract(
+        self, rec_id: str, audio_dir, timestamps: bool, chunk_seconds: int
+    ) -> list[media.AudioChunk]:
         self._set(rec_id, status=Status.EXTRACTING, progress=0.0, error=None)
         meta = self._meta(rec_id)
         shutil.rmtree(audio_dir, ignore_errors=True)
@@ -202,7 +207,7 @@ class Pipeline:
                 media.extract_audio,
                 video,
                 audio_dir,
-                self.settings.chunk_seconds,
+                chunk_seconds,
                 meta.duration_s,
                 on_progress,
             )

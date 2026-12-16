@@ -1,5 +1,6 @@
 import asyncio
 import re
+from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse
@@ -21,14 +22,19 @@ class ImportRequest(BaseModel):
     path: str
 
 
+CloudProvider = Literal["openai", "openrouter"]
+
+
 class ApiKeyRequest(BaseModel):
     api_key: str | None
+    provider: CloudProvider = "openai"
 
 
 MODEL_ID = r"^[A-Za-z0-9][\w.:/-]{0,99}$"
 
 
 class UserSettings(BaseModel):
+    cloud_provider: CloudProvider
     transcription_model: str = Field(pattern=MODEL_ID)
     report_model: str = Field(pattern=MODEL_ID)
     video_model: str = Field(pattern=MODEL_ID)
@@ -42,8 +48,8 @@ class ModelCatalog(BaseModel):
 
 
 class SettingsInfo(UserSettings):
-    provider: str
-    has_api_key: bool
+    provider: str  # in use: "fake" (DOMONO_AI_PROVIDER=fake), else cloud_provider
+    has_api_key: bool  # for cloud_provider
     models: ModelCatalog
 
 
@@ -217,8 +223,9 @@ def delete_recording(rec_id: str, request: Request) -> None:
 
 def _settings_info(s: Settings) -> SettingsInfo:
     return SettingsInfo(
-        provider=s.ai_provider,
-        has_api_key=bool(s.openai_api_key),
+        provider=s.provider,
+        has_api_key=bool(s.api_key),
+        cloud_provider=s.cloud_provider,
         transcription_model=s.transcription_model,
         report_model=s.report_model,
         video_model=s.video_model,
@@ -238,7 +245,8 @@ def get_settings(request: Request) -> SettingsInfo:
 
 @router.put("/settings")
 def put_settings(body: UserSettings, request: Request) -> SettingsInfo:
-    """Models and the video analysis switch; saved to settings.json, used by the next run."""
+    """Provider, models and the video analysis switch; saved to settings.json, used by the
+    next run."""
     s = _settings(request)
     for key, value in body.model_dump().items():
         setattr(s, key, value)
@@ -249,4 +257,5 @@ def put_settings(body: UserSettings, request: Request) -> SettingsInfo:
 @router.put("/settings/api-key", status_code=204)
 def set_api_key(body: ApiKeyRequest, request: Request) -> None:
     """Electron pushes the key (decrypted from safeStorage) here; it is kept in memory only."""
-    _settings(request).openai_api_key = (body.api_key or "").strip() or None
+    key = (body.api_key or "").strip() or None
+    setattr(_settings(request), f"{body.provider}_api_key", key)

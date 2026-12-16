@@ -3,7 +3,7 @@ import { getSettings } from './api'
 import SettingsDialog from './components/SettingsDialog'
 import Recordings from './screens/Recordings'
 import RecordingScreen from './screens/RecordingScreen'
-import type { BackendSettings } from './types'
+import { PROVIDER_LABEL, type BackendSettings } from './types'
 import logo from '../../../resources/logo.png'
 
 type View = { name: 'recordings' } | { name: 'recording'; id: string }
@@ -46,12 +46,13 @@ function App(): React.JSX.Element {
       </header>
       {settings?.provider === 'fake' && (
         <div className="banner banner--warn">
-          Demo mode: transcripts are placeholders and nothing is sent to OpenAI.
+          Demo mode: transcripts are placeholders and nothing is sent to an AI service.
         </div>
       )}
-      {settings?.provider === 'openai' && !settings.has_api_key && (
+      {settings && settings.provider !== 'fake' && !settings.has_api_key && (
         <div className="banner banner--warn">
-          No OpenAI API key is set, so recordings cannot be transcribed.{' '}
+          No {PROVIDER_LABEL[settings.provider]} API key is set, so recordings cannot be
+          transcribed.{' '}
           <button className="btn btn--link" onClick={() => setSettingsOpen(true)}>
             Open Settings
           </button>

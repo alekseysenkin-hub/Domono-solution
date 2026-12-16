@@ -12,8 +12,8 @@ export default function TranscriptView({
     <>
       {transcript.provider === 'fake' && (
         <div className="alert alert--warn">
-          Demo transcript: no speech recognition was run. Set an OpenAI API key and import the
-          recording again to get the real transcript.
+          Demo transcript: no speech recognition was run. Set an API key and import the recording
+          again to get the real transcript.
         </div>
       )}
       {transcript.approximate_times && (

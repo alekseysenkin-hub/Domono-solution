@@ -662,6 +662,14 @@ code {
   color: var(--text);
 }
 
+.tabs--choice {
+  margin-bottom: 8px;
+}
+
+.tab:disabled {
+  cursor: default;
+}
+
 .tab--active {
   color: var(--navy-700);
   background: var(--surface);
