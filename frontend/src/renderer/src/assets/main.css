@@ -1031,6 +1031,97 @@ code {
   line-height: 1.5;
 }
 
+.modal__tabs {
+  flex: none;
+  padding: 14px 24px 0;
+}
+
+.modal__tabs .tabs {
+  margin-bottom: 0;
+}
+
+/* --- OpenRouter usage tab ------------------------------------------------------------------ */
+
+.usage__key {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 14px 0 0;
+}
+
+.usage__empty {
+  margin: 18px 0 4px;
+}
+
+.usage-meter {
+  margin-bottom: 12px;
+}
+
+.usage-meter__head {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.usage-meter__head b {
+  color: var(--navy-700);
+}
+
+.progress--wide {
+  width: 100%;
+  height: 8px;
+}
+
+.progress--low::-webkit-progress-value {
+  background: var(--danger);
+}
+
+.usage-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.usage-tile {
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+}
+
+.usage-tile__label {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.usage-tile__value {
+  margin-top: 4px;
+  font-size: 20px;
+  font-weight: 650;
+  color: var(--navy-700);
+  font-variant-numeric: tabular-nums;
+}
+
+.usage-tile__sub {
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.usage__footer {
+  margin-top: 20px;
+  align-items: flex-start;
+}
+
+.usage__footer .hint {
+  margin: 0;
+}
+
 .modal__footer {
   flex: none;
   display: flex;

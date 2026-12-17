@@ -341,6 +341,15 @@ and the UI can never read it back.
 > `gpt-transcribe` returns no timestamps, so with it the transcript times are approximate (see
 > [Audio](#2-audio-transcription)).
 
+The **OpenRouter usage** tab in Settings shows what the saved OpenRouter key has spent:
+- today, this week, this month and all time (USD; periods in UTC)
+- its spending limit and the budget that blocks requests first
+- free-model requests used today
+
+The numbers come from OpenRouter's `GET /api/v1/key`, which the app calls with the stored key;
+**Refresh** fetches them again. The account's total credit balance is not shown, because that
+needs a management key.
+
 Report and video models must support Structured Outputs. Video models must also accept image
 input.
 

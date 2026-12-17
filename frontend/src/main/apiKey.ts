@@ -19,7 +19,7 @@ export interface ApiKeyStatus {
 // openai-key.bin is the file name from before OpenRouter was added.
 const keyFile = (provider: Provider): string => join(app.getPath('userData'), `${provider}-key.bin`)
 
-function load(provider: Provider): string | null {
+export function loadApiKey(provider: Provider): string | null {
   if (!existsSync(keyFile(provider))) return null
   try {
     return safeStorage.decryptString(readFileSync(keyFile(provider)))
@@ -30,7 +30,7 @@ function load(provider: Provider): string | null {
 
 export function apiKeyStatus(): ApiKeyStatus {
   const entry = (provider: Provider): ApiKeyStatus['keys'][Provider] => {
-    const key = load(provider)
+    const key = loadApiKey(provider)
     return { hasKey: key !== null, hint: key ? key.slice(-4) : null }
   }
   return {
@@ -43,7 +43,7 @@ export function apiKeyStatus(): ApiKeyStatus {
 async function pushApiKey(
   backend: BackendInfo,
   provider: Provider,
-  key = load(provider)
+  key = loadApiKey(provider)
 ): Promise<void> {
   const res = await fetch(`${backend.url}/settings/api-key`, {
     method: 'PUT',

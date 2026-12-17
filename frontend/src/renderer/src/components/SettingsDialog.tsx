@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { errorMessage, getSettings, saveSettings } from '../api'
+import OpenRouterUsage from './OpenRouterUsage'
 import {
   PROVIDER_LABEL,
   type BackendSettings,
@@ -25,6 +26,7 @@ export default function SettingsDialog({ onClose }: Props): React.JSX.Element {
   const [prefsState, setPrefsState] = useState<'idle' | 'saving' | 'saved'>('idle')
   const [prefsError, setPrefsError] = useState<string | null>(null)
   const [switching, setSwitching] = useState(false)
+  const [tab, setTab] = useState<'settings' | 'usage'>('settings')
 
   useEffect(() => {
     window.api.apiKeyStatus().then(setStatus)
@@ -108,150 +110,183 @@ export default function SettingsDialog({ onClose }: Props): React.JSX.Element {
         onMouseDown={(e) => e.stopPropagation()}
       >
         <h2 id="settings-title">Settings</h2>
-        <div className="modal__body">
-          <h3>AI provider</h3>
-          {backend ? (
-            <>
-              <div className="tabs tabs--choice" role="radiogroup" aria-label="AI provider">
-                {(Object.keys(PROVIDER_LABEL) as CloudProvider[]).map((p) => (
-                  <button
-                    key={p}
-                    type="button"
-                    role="radio"
-                    aria-checked={provider === p}
-                    className={`tab${provider === p ? ' tab--active' : ''}`}
-                    disabled={switching}
-                    onClick={() => chooseProvider(p)}
-                  >
-                    {PROVIDER_LABEL[p]}
-                  </button>
-                ))}
-              </div>
-              <p className="muted hint">
-                {provider === 'openrouter'
-                  ? "Requests go to OpenRouter (openrouter.ai), which passes them on to OpenAI's models. " +
-                    'It is asked to use only providers that do not store or train on the data.'
-                  : 'Requests go straight to the OpenAI API.'}
-                {backend.provider === 'fake' && ' Demo mode is on, so nothing is sent for now.'}
-              </p>
-            </>
-          ) : (
-            !prefsError && <p className="muted">Loading…</p>
-          )}
-
-          <h3>{label} API key</h3>
-          <p className="muted">
-            Used to transcribe the audio, analyze the video and generate reports. Only the audio
-            track and, with video analysis on, still frames of the video are sent to {label}, over
-            an encrypted connection; the video itself is never uploaded. The key is stored encrypted
-            for your Windows account.
-          </p>
-          <p>
-            Current key:{' '}
-            {keyStatus === undefined ? (
-              '…'
-            ) : keyStatus.hasKey ? (
-              <code>
-                {keyPrefix}…{keyStatus.hint}
-              </code>
-            ) : (
-              <em>not set</em>
-            )}
-          </p>
-          <form
-            className="form-row"
-            onSubmit={(e) => {
-              e.preventDefault()
-              if (key.trim()) save(key)
-            }}
-          >
-            <input
-              className="input"
-              type="password"
-              autoComplete="off"
-              spellCheck={false}
-              placeholder={`${keyPrefix}...`}
-              aria-label={`${label} API key`}
-              value={key}
-              onChange={(e) => setKey(e.target.value)}
-            />
-            <button className="btn btn--primary" type="submit" disabled={saving || !key.trim()}>
-              Save key
-            </button>
-            {keyStatus?.hasKey && (
-              <button className="btn" type="button" disabled={saving} onClick={() => save(null)}>
-                Remove
+        <div className="modal__tabs">
+          <div className="tabs" role="tablist">
+            {(
+              [
+                ['settings', 'Settings'],
+                ['usage', 'OpenRouter usage']
+              ] as const
+            ).map(([id, title]) => (
+              <button
+                key={id}
+                role="tab"
+                aria-selected={tab === id}
+                className={`tab${tab === id ? ' tab--active' : ''}`}
+                onClick={() => setTab(id)}
+              >
+                {title}
               </button>
-            )}
-          </form>
-          {status && !status.canEncrypt && (
-            <p className="error-text">Secure storage is unavailable, so a key cannot be saved.</p>
-          )}
-          {error && <p className="error-text">{error}</p>}
-
-          <h3>Video analysis</h3>
-          {prefs && backend ? (
+            ))}
+          </div>
+        </div>
+        <div className="modal__body">
+          {tab === 'usage' ? (
+            <OpenRouterUsage hasKey={status?.keys.openrouter.hasKey ?? false} />
+          ) : (
             <>
-              <label className="check">
-                <input
-                  type="checkbox"
-                  checked={prefs.video_analysis_enabled}
-                  onChange={(e) => setPref({ video_analysis_enabled: e.target.checked })}
-                />
-                Add key video highlights to reports (sends still frames of the video to {label})
-              </label>
-              <p className="muted hint">
-                About one frame every 5 seconds, reduced to 768 pixels, and fewer where nothing
-                changes. Turn this off to send audio only.
-              </p>
+              <h3>AI provider</h3>
+              {backend ? (
+                <>
+                  <div className="tabs tabs--choice" role="radiogroup" aria-label="AI provider">
+                    {(Object.keys(PROVIDER_LABEL) as CloudProvider[]).map((p) => (
+                      <button
+                        key={p}
+                        type="button"
+                        role="radio"
+                        aria-checked={provider === p}
+                        className={`tab${provider === p ? ' tab--active' : ''}`}
+                        disabled={switching}
+                        onClick={() => chooseProvider(p)}
+                      >
+                        {PROVIDER_LABEL[p]}
+                      </button>
+                    ))}
+                  </div>
+                  <p className="muted hint">
+                    {provider === 'openrouter'
+                      ? "Requests go to OpenRouter (openrouter.ai), which passes them on to OpenAI's models. " +
+                        'It is asked to use only providers that do not store or train on the data.'
+                      : 'Requests go straight to the OpenAI API.'}
+                    {backend.provider === 'fake' && ' Demo mode is on, so nothing is sent for now.'}
+                  </p>
+                </>
+              ) : (
+                !prefsError && <p className="muted">Loading…</p>
+              )}
 
-              <h3>Models</h3>
-              {provider === 'openrouter' && (
-                <p className="muted hint">
-                  OpenRouter is sent the same models as <code>openai/&lt;model id&gt;</code>. To use
-                  another vendor&apos;s model, choose &ldquo;Other model…&rdquo; and type its full
-                  OpenRouter id, such as <code>vendor/model</code>.
+              <h3>{label} API key</h3>
+              <p className="muted">
+                Used to transcribe the audio, analyze the video and generate reports. Only the audio
+                track and, with video analysis on, still frames of the video are sent to {label},
+                over an encrypted connection; the video itself is never uploaded. The key is stored
+                encrypted for your Windows account.
+              </p>
+              <p>
+                Current key:{' '}
+                {keyStatus === undefined ? (
+                  '…'
+                ) : keyStatus.hasKey ? (
+                  <code>
+                    {keyPrefix}…{keyStatus.hint}
+                  </code>
+                ) : (
+                  <em>not set</em>
+                )}
+              </p>
+              <form
+                className="form-row"
+                onSubmit={(e) => {
+                  e.preventDefault()
+                  if (key.trim()) save(key)
+                }}
+              >
+                <input
+                  className="input"
+                  type="password"
+                  autoComplete="off"
+                  spellCheck={false}
+                  placeholder={`${keyPrefix}...`}
+                  aria-label={`${label} API key`}
+                  value={key}
+                  onChange={(e) => setKey(e.target.value)}
+                />
+                <button className="btn btn--primary" type="submit" disabled={saving || !key.trim()}>
+                  Save key
+                </button>
+                {keyStatus?.hasKey && (
+                  <button
+                    className="btn"
+                    type="button"
+                    disabled={saving}
+                    onClick={() => save(null)}
+                  >
+                    Remove
+                  </button>
+                )}
+              </form>
+              {status && !status.canEncrypt && (
+                <p className="error-text">
+                  Secure storage is unavailable, so a key cannot be saved.
                 </p>
               )}
-              <ModelSelect
-                label="Transcription"
-                value={prefs.transcription_model}
-                options={backend.models.transcription}
-                onChange={(v) => setPref({ transcription_model: v })}
-              />
-              <ModelSelect
-                label="Report"
-                value={prefs.report_model}
-                options={backend.models.report}
-                onChange={(v) => setPref({ report_model: v })}
-              />
-              <ModelSelect
-                label="Video analysis"
-                value={prefs.video_model}
-                options={backend.models.video}
-                onChange={(v) => setPref({ video_model: v })}
-              />
-              <div className="form-row">
-                <button
-                  className="btn btn--primary"
-                  disabled={!prefsDirty || prefsState === 'saving'}
-                  onClick={savePrefs}
-                >
-                  Save settings
-                </button>
-                <span className="muted">
-                  {prefsState === 'saved'
-                    ? 'Saved. Applies to recordings processed from now on.'
-                    : prefsDirty
-                      ? 'Unsaved changes'
-                      : ''}
-                </span>
-              </div>
+              {error && <p className="error-text">{error}</p>}
+
+              <h3>Video analysis</h3>
+              {prefs && backend ? (
+                <>
+                  <label className="check">
+                    <input
+                      type="checkbox"
+                      checked={prefs.video_analysis_enabled}
+                      onChange={(e) => setPref({ video_analysis_enabled: e.target.checked })}
+                    />
+                    Add key video highlights to reports (sends still frames of the video to {label})
+                  </label>
+                  <p className="muted hint">
+                    About one frame every 5 seconds, reduced to 768 pixels, and fewer where nothing
+                    changes. Turn this off to send audio only.
+                  </p>
+
+                  <h3>Models</h3>
+                  {provider === 'openrouter' && (
+                    <p className="muted hint">
+                      OpenRouter is sent the same models as <code>openai/&lt;model id&gt;</code>. To
+                      use another vendor&apos;s model, choose &ldquo;Other model…&rdquo; and type
+                      its full OpenRouter id, such as <code>vendor/model</code>.
+                    </p>
+                  )}
+                  <ModelSelect
+                    label="Transcription"
+                    value={prefs.transcription_model}
+                    options={backend.models.transcription}
+                    onChange={(v) => setPref({ transcription_model: v })}
+                  />
+                  <ModelSelect
+                    label="Report"
+                    value={prefs.report_model}
+                    options={backend.models.report}
+                    onChange={(v) => setPref({ report_model: v })}
+                  />
+                  <ModelSelect
+                    label="Video analysis"
+                    value={prefs.video_model}
+                    options={backend.models.video}
+                    onChange={(v) => setPref({ video_model: v })}
+                  />
+                  <div className="form-row">
+                    <button
+                      className="btn btn--primary"
+                      disabled={!prefsDirty || prefsState === 'saving'}
+                      onClick={savePrefs}
+                    >
+                      Save settings
+                    </button>
+                    <span className="muted">
+                      {prefsState === 'saved'
+                        ? 'Saved. Applies to recordings processed from now on.'
+                        : prefsDirty
+                          ? 'Unsaved changes'
+                          : ''}
+                    </span>
+                  </div>
+                </>
+              ) : (
+                !prefsError && <p className="muted">Loading…</p>
+              )}
+              {prefsError && <p className="error-text">{prefsError}</p>}
             </>
-          ) : (
-            !prefsError && <p className="muted">Loading…</p>
           )}
-          {prefsError && <p className="error-text">{prefsError}</p>}
         </div>
         <div className="modal__footer">
           <button className="btn" onClick={() => onClose(changed)}>

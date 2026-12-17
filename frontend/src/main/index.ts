@@ -5,6 +5,7 @@ import icon from '../../resources/icon.png?asset'
 import logo from '../../resources/logo.png?asset'
 import { startBackend, stopBackend, type BackendInfo } from './backend'
 import { apiKeyStatus, isProvider, pushApiKeys, setApiKey } from './apiKey'
+import { openRouterKeyUsage } from './openrouterUsage'
 import { exportPdf, openLastExport, type PdfRequest } from './pdf'
 
 let backend: BackendInfo | null = null
@@ -62,6 +63,7 @@ app.whenReady().then(async () => {
 
   ipcMain.handle('backend:info', () => backend)
   ipcMain.handle('apiKey:status', () => apiKeyStatus())
+  ipcMain.handle('openrouter:keyUsage', () => openRouterKeyUsage())
   ipcMain.handle('apiKey:set', (_e, provider: unknown, key: unknown) => {
     if (!isProvider(provider)) throw new Error('Unknown AI provider')
     return setApiKey(backend!, provider, typeof key === 'string' ? key : null)

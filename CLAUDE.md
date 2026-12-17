@@ -115,7 +115,8 @@ A **prototype** Windows desktop app for DOMONO's body-worn camera. It turns the 
 - The PDF embeds highlight frames as `data:` URIs fetched by the main process (`pdf.ts` `loadFrames`), since the print window has no network or scripts.
 - The tests (`tests/conftest.py`) use the `fake` provider. `tests/test_openai_adapter.py` and `tests/test_video.py` exercise the real SDK path with an `httpx2.MockTransport`.
 - The API keys (OpenAI and OpenRouter, one file each) are handled in `frontend/src/main/apiKey.ts`:
-  - Each is encrypted with Electron `safeStorage` and stored at `userData/<provider>-key.bin`. In dev runs that is the real `~/.config/domono-incident-reports`, so remove test keys afterwards.
+  - Each is encrypted with Electron `safeStorage` and stored at `userData/<provider>-key.bin`. In dev runs that is the real `~/.config/domono-incident-reports`, which may hold the user's real keys: check for existing `*.bin` files before a test, never overwrite them, and remove only test keys you added.
+  - The Settings dialog's "OpenRouter usage" tab gets the key's spending from `GET /api/v1/key`. The **main process** makes this call (`src/main/openrouterUsage.ts`, IPC `openrouter:keyUsage`, honouring `DOMONO_OPENROUTER_BASE_URL`) and passes only the usage fields to the renderer, never the key.
   - The main process pushes it to the backend at startup and on every change (`PUT /settings/api-key`). The backend keeps it in memory only.
   - The renderer can set or remove the key, but it can never read it back. It only sees `hasKey` and the last 4 characters.
 
