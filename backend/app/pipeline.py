@@ -30,6 +30,7 @@ from .ai.interfaces import (
 )
 from .config import Settings
 from .report import REPORT_FILE, VideoHighlight, format_time, generate_report
+from .segments import split_long_segments
 from .storage import RecordingMeta, Status, Store, write_json_atomic
 from .video import (
     HIGHLIGHTS_DIR,
@@ -255,7 +256,7 @@ class Pipeline:
         except BaseExceptionGroup as eg:
             cancelled = eg.subgroup(_Cancelled)
             raise (cancelled.exceptions[0] if cancelled else eg.exceptions[0]) from None
-        return [seg for t in tasks for seg in t.result()]
+        return split_long_segments([seg for t in tasks for seg in t.result()])
 
     # --- video ---------------------------------------------------------------------------
 
