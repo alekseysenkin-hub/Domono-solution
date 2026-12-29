@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field
 from .ai import openai_models
 from .ai.openai_models import ModelOption
 from .config import Settings
-from .importer import ImportError_, run_import, validate_source
+from .importer import ImportError_, find_duplicate, fingerprint, run_import, validate_source
 from .pipeline import TRANSCRIPT_FILE, Pipeline
 from .report import REPORT_FILE, Report, ReportEdit, UnknownHighlight, apply_edit
 from .storage import ACTIVE_STATUSES, RecordingMeta, Status, Store, write_json_atomic
@@ -20,6 +20,8 @@ router = APIRouter()
 
 class ImportRequest(BaseModel):
     path: str
+    # False: a file that was imported before is refused with 409 (see import_recording).
+    allow_duplicate: bool = False
 
 
 CloudProvider = Literal["openai", "openrouter"]
@@ -39,6 +41,7 @@ class UserSettings(BaseModel):
     report_model: str = Field(pattern=MODEL_ID)
     video_model: str = Field(pattern=MODEL_ID)
     video_analysis_enabled: bool
+    alignment_enabled: bool  # WhisperX timing of text-only transcripts, on this computer
 
 
 class ModelCatalog(BaseModel):
@@ -100,7 +103,22 @@ async def import_recording(body: ImportRequest, request: Request) -> RecordingMe
     except ImportError_ as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     store, pipeline = _store(request), _pipeline(request)
-    meta = store.create(src, size, info.duration_s, info.has_audio, info.has_video)
+    try:
+        fp = await asyncio.to_thread(fingerprint, src, size)
+    except OSError as e:
+        raise HTTPException(status_code=400, detail=f"Could not read the file: {e}") from e
+    if not body.allow_duplicate:
+        existing = await asyncio.to_thread(find_duplicate, store, fp, size)
+        if existing is not None:
+            # The UI offers to open the existing recording or to import the file again.
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "message": f"This file was already imported as {existing.original_name}.",
+                    "existing": existing.model_dump(mode="json"),
+                },
+            )
+    meta = store.create(src, size, info.duration_s, info.has_audio, info.has_video, fp)
 
     async def import_then_process() -> None:
         if await run_import(store, meta.id):
@@ -230,6 +248,7 @@ def _settings_info(s: Settings) -> SettingsInfo:
         report_model=s.report_model,
         video_model=s.video_model,
         video_analysis_enabled=s.video_analysis_enabled,
+        alignment_enabled=s.alignment_enabled,
         models=ModelCatalog(
             transcription=openai_models.TRANSCRIPTION_MODELS,
             report=openai_models.REPORT_MODELS,

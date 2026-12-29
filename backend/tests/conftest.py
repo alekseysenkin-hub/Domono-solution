@@ -12,8 +12,16 @@ TOKEN = "test-token"
 
 
 def make_client(data_dir: Path, **settings) -> TestClient:
-    """App with the offline fake AI provider unless a test overrides it."""
-    settings = {"ai_provider": "fake", "openai_api_key": None, **settings}
+    """App with the offline fake AI provider unless a test overrides it.
+
+    Alignment is off: the real aligner loads a 360 MB model (tests use a fake one instead).
+    """
+    settings = {
+        "ai_provider": "fake",
+        "openai_api_key": None,
+        "alignment_enabled": False,
+        **settings,
+    }
     app = create_app(Settings(data_dir=data_dir, auth_token=TOKEN, **settings))
     return TestClient(app, headers={"X-Auth-Token": TOKEN})
 

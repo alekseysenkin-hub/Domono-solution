@@ -66,7 +66,12 @@ export async function startBackend(): Promise<BackendInfo> {
       DOMONO_AUTH_TOKEN: token,
       PYTHONUNBUFFERED: '1',
       // Packaged builds ship ffmpeg.exe/ffprobe.exe; in dev the backend uses PATH.
-      ...(app.isPackaged ? { DOMONO_FFMPEG_DIR: join(process.resourcesPath, 'ffmpeg') } : {})
+      ...(app.isPackaged
+        ? {
+            DOMONO_FFMPEG_DIR: join(process.resourcesPath, 'ffmpeg'),
+            DOMONO_ALIGN_MODEL_DIR: join(process.resourcesPath, 'models')
+          }
+        : {})
     },
     windowsHide: true,
     // stdin stays open as a lifeline: the backend exits when it closes.

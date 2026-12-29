@@ -252,6 +252,20 @@ export default function SettingsDialog({ onClose }: Props): React.JSX.Element {
                     options={backend.models.transcription}
                     onChange={(v) => setPref({ transcription_model: v })}
                   />
+                  <label className="check">
+                    <input
+                      type="checkbox"
+                      checked={prefs.alignment_enabled}
+                      onChange={(e) => setPref({ alignment_enabled: e.target.checked })}
+                    />
+                    Find exact timestamps on this computer (WhisperX alignment)
+                  </label>
+                  <p className="muted hint">
+                    For transcription models that return text only, such as gpt-transcribe. Runs on
+                    this computer and sends nothing; it takes roughly 5 to 15 minutes per hour of
+                    speech, depending on the processor. Off: times are estimated to within about 30
+                    seconds.
+                  </p>
                   <ModelSelect
                     label="Report"
                     value={prefs.report_model}
@@ -303,7 +317,8 @@ const pickPrefs = (s: UserSettings): UserSettings => ({
   transcription_model: s.transcription_model,
   report_model: s.report_model,
   video_model: s.video_model,
-  video_analysis_enabled: s.video_analysis_enabled
+  video_analysis_enabled: s.video_analysis_enabled,
+  alignment_enabled: s.alignment_enabled
 })
 
 const CUSTOM = '__custom__'

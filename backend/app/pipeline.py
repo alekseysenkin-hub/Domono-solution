@@ -13,15 +13,17 @@ import logging
 import shutil
 import threading
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 
 from pydantic import BaseModel
 
 from . import media
-from .ai import make_report_generator, make_transcriber, make_video_analyzer
+from .ai import make_aligner, make_report_generator, make_transcriber, make_video_analyzer
 from .ai.interfaces import (
     AIError,
+    Aligner,
+    AlignmentError,
     ReportGenerator,
     Segment,
     Transcriber,
@@ -46,12 +48,23 @@ log = logging.getLogger(__name__)
 
 TRANSCRIPT_FILE = "transcript.json"
 SAMPLING_SHARE = 0.3  # of the "analyzing" progress bar, while frames are still being sampled
-# Text-only transcription models: audio pieces of about this length, cut at pauses.
-PAUSE_TARGET_S, PAUSE_MAX_S = 30.0, 45.0
+# Text-only transcription models get the audio in pieces cut at pauses. With alignment, longer
+# pieces give the speech model more context (names, half sentences) and let every cut fall in a
+# real pause: 15-45 s pieces often had no pause in reach and were cut mid-word. Without it, short
+# pieces keep the estimated times close.
+ALIGNED_PIECES = media.PieceSizes(target=120.0, min=60.0, max=180.0)
+ESTIMATED_PIECES = media.PieceSizes(target=30.0, min=15.0, max=45.0)
 
 
 class _Cancelled(Exception):
     """The recording was deleted while its job was running."""
+
+
+@dataclass
+class _Transcribed:
+    segments: list[Segment] = field(default_factory=list)
+    aligned: int = 0  # text-only pieces timed by the aligner
+    estimated: int = 0  # ... and pieces whose times were estimated (no aligner, or it failed)
 
 
 class Pipeline:
@@ -65,11 +78,13 @@ class Pipeline:
             settings
         )
         self.analyzer_factory: Callable[[], VideoAnalyzer] = lambda: make_video_analyzer(settings)
+        self.aligner_factory: Callable[[], Aligner | None] = lambda: make_aligner(settings)
         self.frame_sampling = media.FrameSampling()
         # Shared by all recordings so several imports don't multiply concurrent work.
         self._stt_slots = asyncio.Semaphore(settings.transcribe_concurrency)
         self._llm_slots = asyncio.Semaphore(settings.transcribe_concurrency)
         self._decode_slots = asyncio.Semaphore(settings.video_decode_concurrency)
+        self._align_slot = asyncio.Semaphore(1)  # alignment uses every core by itself
 
     def has_transcript(self, rec_id: str) -> bool:
         return (self.store.dir(rec_id) / TRANSCRIPT_FILE).is_file()
@@ -118,11 +133,17 @@ class Pipeline:
                 self.analyzer_factory() if analysis is None and self.wants_video(meta) else None
             )
 
+            aligner = (
+                self.aligner_factory()
+                if transcriber is not None and not transcriber.timestamps
+                else None
+            )
+
             if analyzer is not None:
                 sampling = asyncio.create_task(self._sample(rec_id, meta, stop))
             if transcript is None:
                 if transcriber is not None:
-                    transcript = await self._transcript(rec_id, transcriber)
+                    transcript = await self._transcript(rec_id, transcriber, aligner)
                 else:
                     transcript = self._save_transcript(rec_id, "none", [])
             if analyzer is not None and sampling is not None:
@@ -163,24 +184,40 @@ class Pipeline:
 
     # --- audio ---------------------------------------------------------------------------
 
-    async def _transcript(self, rec_id: str, transcriber: Transcriber) -> Transcript:
+    async def _transcript(
+        self, rec_id: str, transcriber: Transcriber, aligner: Aligner | None
+    ) -> Transcript:
         audio_dir = self.store.dir(rec_id) / "audio"
         chunk_s = self.settings.chunk_seconds
+        sizes = ALIGNED_PIECES if aligner is not None else ESTIMATED_PIECES
         if limit := getattr(transcriber, "max_chunk_seconds", None):
             chunk_s = min(chunk_s, limit)
-        chunks = await self._extract(rec_id, audio_dir, transcriber.timestamps, chunk_s)
-        segments = await self._transcribe(rec_id, transcriber, chunks)
+            sizes = media.PieceSizes(
+                min(sizes.target, limit), min(sizes.min, limit / 2), min(sizes.max, limit)
+            )
+        chunks = await self._extract(rec_id, audio_dir, transcriber.timestamps, chunk_s, sizes)
+        result = await self._transcribe(rec_id, transcriber, chunks, aligner)
         transcript = self._save_transcript(
-            rec_id, transcriber.name, segments, approximate=not transcriber.timestamps
+            rec_id,
+            transcriber.name,
+            result.segments,
+            approximate=not transcriber.timestamps and (aligner is None or result.estimated > 0),
+            aligner=aligner.name if aligner is not None and result.aligned > 0 else None,
         )
         self._set(rec_id, status=Status.TRANSCRIBED, progress=1.0)
         return transcript
 
     def _save_transcript(
-        self, rec_id: str, provider: str, segments: list[Segment], approximate: bool = False
+        self,
+        rec_id: str,
+        provider: str,
+        segments: list[Segment],
+        approximate: bool = False,
+        aligner: str | None = None,
     ) -> Transcript:
         transcript = Transcript(
             approximate_times=approximate,
+            aligner=aligner,
             language="en",
             duration_s=self._meta(rec_id).duration_s,
             provider=provider,
@@ -193,7 +230,12 @@ class Pipeline:
         return transcript
 
     async def _extract(
-        self, rec_id: str, audio_dir, timestamps: bool, chunk_seconds: int
+        self,
+        rec_id: str,
+        audio_dir,
+        timestamps: bool,
+        chunk_seconds: int,
+        sizes: media.PieceSizes,
     ) -> list[media.AudioChunk]:
         self._set(rec_id, status=Status.EXTRACTING, progress=0.0, error=None)
         meta = self._meta(rec_id)
@@ -217,8 +259,7 @@ class Pipeline:
                 media.extract_audio_at_pauses,
                 video,
                 audio_dir,
-                PAUSE_TARGET_S,
-                PAUSE_MAX_S,
+                sizes,
                 meta.duration_s,
                 on_progress,
             )
@@ -227,27 +268,54 @@ class Pipeline:
         return chunks
 
     async def _transcribe(
-        self, rec_id: str, transcriber: Transcriber, chunks: list[media.AudioChunk]
-    ) -> list[Segment]:
+        self,
+        rec_id: str,
+        transcriber: Transcriber,
+        chunks: list[media.AudioChunk],
+        aligner: Aligner | None,
+    ) -> _Transcribed:
+        """Transcribe the chunks in parallel; with an aligner, align each text-only piece as soon
+        as its text arrives (one at a time, while the other pieces are still transcribing)."""
         self._set(rec_id, status=Status.TRANSCRIBING, progress=0.0)
+        align = aligner is not None and not transcriber.timestamps
+        steps = len(chunks) * (2 if align else 1)
         done = 0
+        result = _Transcribed()
+
+        def step() -> None:
+            nonlocal done
+            done += 1
+            self._set(rec_id, persist=False, progress=done / steps)
 
         async def one(chunk: media.AudioChunk) -> list[Segment]:
-            nonlocal done
             async with self._stt_slots:
                 if self.store.get(rec_id) is None:
                     raise _Cancelled
                 segments = await transcriber.transcribe(chunk.path)
-            done += 1
-            self._set(rec_id, persist=False, progress=done / len(chunks))
+            step()
             t0 = chunk.start_s
-            if not transcriber.timestamps:
-                # One text per piece: it spans the whole piece.
-                return [s.model_copy(update={"start": t0, "end": chunk.end_s}) for s in segments]
-            # Chunk-relative times -> recording times.
-            return [
-                s.model_copy(update={"start": s.start + t0, "end": s.end + t0}) for s in segments
-            ]
+            if transcriber.timestamps:
+                # Chunk-relative times -> recording times.
+                return split_long_segments(
+                    [
+                        s.model_copy(update={"start": s.start + t0, "end": s.end + t0})
+                        for s in segments
+                    ]
+                )
+            # Text only: one text for the whole piece (nothing, if the piece has no speech).
+            text = " ".join(t for s in segments if (t := s.text.strip()))
+            found = await self._align(rec_id, aligner, chunk, text) if align and text else None
+            if align:
+                step()
+            if found is not None:
+                result.aligned += 1
+                return [
+                    s.model_copy(update={"start": s.start + t0, "end": s.end + t0}) for s in found
+                ]
+            if not text:
+                return []
+            result.estimated += 1
+            return split_long_segments([Segment(start=t0, end=chunk.end_s, text=text)])
 
         try:
             # TaskGroup cancels the remaining chunks as soon as one fails.
@@ -256,7 +324,24 @@ class Pipeline:
         except BaseExceptionGroup as eg:
             cancelled = eg.subgroup(_Cancelled)
             raise (cancelled.exceptions[0] if cancelled else eg.exceptions[0]) from None
-        return split_long_segments([seg for t in tasks for seg in t.result()])
+        result.segments = [seg for t in tasks for seg in t.result()]
+        return result
+
+    async def _align(
+        self, rec_id: str, aligner: Aligner, chunk: media.AudioChunk, text: str
+    ) -> list[Segment] | None:
+        """Sentence segments timed within the chunk, or None if alignment failed (the caller then
+        estimates the times; a failed alignment never fails the recording)."""
+        async with self._align_slot:
+            if self.store.get(rec_id) is None:
+                raise _Cancelled
+            try:
+                return await asyncio.to_thread(aligner.align, chunk.path, text, chunk.pauses)
+            except AlignmentError as e:
+                log.warning("aligning %s of %s failed: %s", chunk.path.name, rec_id, e)
+            except Exception:
+                log.exception("aligning %s of %s failed", chunk.path.name, rec_id)
+        return None
 
     # --- video ---------------------------------------------------------------------------
 

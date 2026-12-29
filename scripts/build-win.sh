@@ -3,7 +3,7 @@
 #
 # The backend is not frozen: it ships as the official Windows embeddable Python, the backend's
 # win_amd64 wheels (installed cross-platform by uv) and the app source, next to a bundled
-# ffmpeg.exe/ffprobe.exe. electron-builder packs these as extraResources and builds the NSIS
+# ffmpeg.exe/ffprobe.exe and the WhisperX alignment model. electron-builder packs these as extraResources and builds the NSIS
 # installer; Wine runs rcedit (exe icon and version info) and the NSIS uninstaller stub.
 #
 # Output: frontend/dist/domono-incident-reports-<version>-setup.exe
@@ -13,7 +13,7 @@ set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 CACHE="$ROOT/build/cache"
-STAGE="$ROOT/build/win" # python/, backend/, ffmpeg/ -> resources/ in the installed app
+STAGE="$ROOT/build/win" # python/, backend/, ffmpeg/, models/ -> resources/ in the installed app
 
 # Last CPython 3.12 release with Windows binaries; must match backend/pyproject.toml.
 PY_VERSION=3.12.10
@@ -24,6 +24,15 @@ PY_SHA256=4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3
 FFMPEG_VERSION=7.1.1
 FFMPEG_URL="https://github.com/GyanD/codexffmpeg/releases/download/$FFMPEG_VERSION/ffmpeg-$FFMPEG_VERSION-essentials_build.zip"
 FFMPEG_SHA256=04861d3339c5ebe38b56c19a15cf2c0cc97f5de4fa8910e4d47e5e6404e4a2d4
+
+# WhisperX's English alignment model (torchaudio WAV2VEC2_ASR_BASE_960H), loaded from
+# resources/models (DOMONO_ALIGN_MODEL_DIR) so the installed app never downloads it.
+ALIGN_MODEL_FILE=wav2vec2_fairseq_base_ls960_asr_ls960.pth
+ALIGN_MODEL_URL="https://download.pytorch.org/torchaudio/models/$ALIGN_MODEL_FILE"
+ALIGN_MODEL_SHA256=488fd4f16de84438ffc945334278c1b9fb9b7159a806c1080b16111a958c945d
+# NLTK's sentence splitter, which whisperx uses; only its English data is shipped.
+PUNKT_URL="https://raw.githubusercontent.com/nltk/nltk_data/gh-pages/packages/tokenizers/punkt_tab.zip"
+PUNKT_SHA256=e57f64187974277726a3417ca6f181ec5403676c717672eef6a748a7b20e0106
 
 STAGE_ONLY=false
 [[ ${1:-} == --stage-only ]] && STAGE_ONLY=true
@@ -51,7 +60,7 @@ fetch() {
 step "Checking the backend imports without dev dependencies"
 # Catches code that imports a package only the test tools pull in (it would crash when installed).
 uv run --directory "$ROOT/backend" --isolated --no-dev --quiet \
-  python -c "import app.main, app.ai.openai_impl, app.ai.fake_impl"
+  python -c "import app.main, app.ai.openai_impl, app.ai.fake_impl, app.ai.whisperx_impl, whisperx.alignment"
 
 mkdir -p "$CACHE"
 rm -rf "$STAGE"
@@ -74,6 +83,10 @@ uv export --project "$ROOT/backend" --frozen --no-dev --no-hashes --no-emit-proj
 uv pip install --quiet --no-deps --only-binary :all: \
   --python-platform x86_64-pc-windows-msvc --python-version 3.12 \
   --target "$STAGE/python/Lib/site-packages" -r "$CACHE/requirements.txt"
+# torch ships ~0.9 GB of .lib files and C++ headers for compiling extensions against it; the
+# app only loads its DLLs.
+find "$STAGE/python/Lib/site-packages" -name '*.lib' -delete
+rm -rf "$STAGE/python/Lib/site-packages/torch/include"
 
 step "Backend source"
 mkdir -p "$STAGE/backend"
@@ -93,6 +106,11 @@ FFMPEG_DIR="ffmpeg-$FFMPEG_VERSION-essentials_build"
 unzip -q -j "$(fetch "$FFMPEG_URL" "$FFMPEG_SHA256")" \
   "$FFMPEG_DIR/bin/ffmpeg.exe" "$FFMPEG_DIR/bin/ffprobe.exe" "$FFMPEG_DIR/LICENSE" \
   -d "$STAGE/ffmpeg"
+
+step "Alignment model"
+mkdir -p "$STAGE/models/nltk_data/tokenizers"
+cp "$(fetch "$ALIGN_MODEL_URL" "$ALIGN_MODEL_SHA256")" "$STAGE/models/$ALIGN_MODEL_FILE"
+unzip -q "$(fetch "$PUNKT_URL" "$PUNKT_SHA256")" 'punkt_tab/english/*' -d "$STAGE/models/nltk_data/tokenizers"
 
 if $STAGE_ONLY; then
   step "Staged in $STAGE"

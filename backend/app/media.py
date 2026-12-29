@@ -4,7 +4,7 @@ import re
 import subprocess
 import sys
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from .config import find_tool
@@ -112,6 +112,8 @@ class AudioChunk:
     path: Path
     start_s: float  # offset of this chunk within the recording
     end_s: float
+    # Pauses in speech within this chunk, relative to its start (extract_audio_at_pauses only).
+    pauses: list[tuple[float, float]] = field(default_factory=list)
 
 
 _AUDIO_OUT = ["-ac", "1", "-ar", "16000", "-c:a", "libmp3lame", "-b:a", "32k"]
@@ -181,23 +183,41 @@ def _read_chunk_list(out_dir: Path, chunk_list: Path) -> list[AudioChunk]:
 _SILENCE_RE = re.compile(r"silence_(start|end): ([-\d.]+)")
 
 
-def pause_cuts(
-    silences: list[tuple[float, float]], total_s: float, target_s: float, max_s: float
-) -> list[float]:
-    """Cut points about every target_s seconds, in the middle of a pause where possible.
+@dataclass(frozen=True)
+class PieceSizes:
+    """How long the audio pieces for a text-only transcription model may be (seconds)."""
 
-    A piece is never longer than max_s; without a pause in reach the cut falls at target_s.
+    target: float
+    min: float  # a cut is made no earlier than this after the previous one
+    max: float  # ... and no later than this
+
+
+# A pause this long counts as "clearly between utterances"; among such pauses the one closest
+# to the target length wins, rather than simply the longest.
+_CLEAR_PAUSE_S = 1.5
+
+
+def pause_cuts(
+    silences: list[tuple[float, float]], total_s: float, sizes: PieceSizes
+) -> list[float]:
+    """Cut points between sizes.min and sizes.max apart, in the middle of a pause.
+
+    The longest pause in reach is preferred (it is the likeliest gap between two utterances, not a
+    breath inside a sentence); pauses of _CLEAR_PAUSE_S or more count as equally good, and among
+    those the cut closest to sizes.target wins. Without a pause in reach the cut falls at
+    sizes.target, even mid-word. The last piece is at least sizes.min / 2 long.
     """
-    mids = sorted((a + b) / 2 for a, b in silences)
     cuts: list[float] = []
     last = 0.0
-    while total_s - last > max_s:
-        want = last + target_s
-        # Never cut so late that the last piece would be a sliver (see chunk_cuts).
-        near = [
-            m for m in mids if last + target_s / 2 <= m <= min(last + max_s, total_s - target_s / 2)
+    while total_s - last > sizes.max:
+        want = last + sizes.target
+        hi = min(last + sizes.max, total_s - sizes.min / 2)
+        candidates = [
+            (min(b - a, _CLEAR_PAUSE_S), -abs((a + b) / 2 - want), (a + b) / 2)
+            for a, b in silences
+            if last + sizes.min <= (a + b) / 2 <= hi
         ]
-        cut = min(near, key=lambda m: abs(m - want)) if near else want
+        cut = max(candidates)[2] if candidates else want
         cuts.append(cut)
         last = cut
     return cuts
@@ -206,15 +226,14 @@ def pause_cuts(
 def extract_audio_at_pauses(
     video: Path,
     out_dir: Path,
-    target_s: float,
-    max_s: float,
+    sizes: PieceSizes,
     total_s: float,
     on_progress: Callable[[float], bool],
 ) -> list[AudioChunk] | None:
-    """Like extract_audio, but in short pieces cut at pauses in speech.
+    """Like extract_audio, but in pieces cut at pauses in speech, for text-only models.
 
-    For transcription models without timestamps: each piece is timed by its offset, so short
-    pieces keep the times close, and cutting at pauses avoids splitting words.
+    Cutting at pauses avoids splitting words, and no speech crosses a cut, so each piece's text
+    belongs entirely to its time range. Each chunk carries the pauses inside it (for alignment).
     """
     out_dir.mkdir(parents=True, exist_ok=True)
     full = out_dir / "full.mp3"
@@ -238,11 +257,11 @@ def extract_audio_at_pauses(
             silences.append((start, float(value)))
             start = None
 
-    cuts = pause_cuts(silences, total_s, target_s, max_s)
+    cuts = pause_cuts(silences, total_s, sizes)
     if not cuts:
         piece = out_dir / "chunk_0000.mp3"
         full.replace(piece)
-        return [AudioChunk(piece, 0.0, total_s)]
+        return [AudioChunk(piece, 0.0, total_s, _pauses_in(silences, 0.0, total_s))]
     chunk_list = out_dir / "chunks.csv"
     cmd = [
         find_tool("ffmpeg"),
@@ -256,7 +275,21 @@ def extract_audio_at_pauses(
     ]  # fmt: skip
     _run_ffmpeg(cmd, out_dir / "split.log", 0, lambda _f: True, "Audio splitting")
     full.unlink()
-    return _read_chunk_list(out_dir, chunk_list)
+    chunks = _read_chunk_list(out_dir, chunk_list)
+    for c in chunks:
+        c.pauses = _pauses_in(silences, c.start_s, c.end_s)
+    return chunks
+
+
+def _pauses_in(
+    silences: list[tuple[float, float]], start: float, end: float
+) -> list[tuple[float, float]]:
+    """The parts of silences within [start, end], relative to start."""
+    return [
+        (round(max(a, start) - start, 3), round(min(b, end) - start, 3))
+        for a, b in silences
+        if b > start and a < end
+    ]
 
 
 @dataclass

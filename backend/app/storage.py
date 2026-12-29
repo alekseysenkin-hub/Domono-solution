@@ -41,6 +41,9 @@ class RecordingMeta(BaseModel):
     status: Status
     progress: float = 0.0  # 0..1 within the current status
     error: str | None = None
+    # importer.fingerprint of the file; None in meta.json files from before duplicate detection
+    # (filled in from the stored copy the first time a same-size file is imported).
+    fingerprint: str | None = None
 
 
 def write_json_atomic(path: Path, data: str) -> None:
@@ -85,6 +88,7 @@ class Store:
         duration_s: float,
         has_audio: bool = True,
         has_video: bool = True,
+        fingerprint: str | None = None,
     ) -> RecordingMeta:
         rec_id = uuid.uuid4().hex[:12]
         self.dir(rec_id).mkdir(parents=True)
@@ -99,6 +103,7 @@ class Store:
             has_video=has_video,
             imported_at=datetime.now(UTC).isoformat(timespec="seconds"),
             status=Status.IMPORTING,
+            fingerprint=fingerprint,
         )
         with self._lock:
             self._items[rec_id] = meta
