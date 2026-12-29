@@ -42,6 +42,7 @@ USER_SETTINGS = (
     "report_model",
     "video_model",
     "video_analysis_enabled",
+    "alignment_enabled",
 )
 CLOUD_PROVIDERS = ("openai", "openrouter")
 USER_SETTINGS_FILE = "settings.json"
@@ -84,6 +85,16 @@ class Settings:
         default_factory=lambda: _env("DOMONO_VIDEO_ANALYSIS", "1") not in ("0", "false", "off")
     )
     video_detail: str = field(default_factory=lambda: _env("DOMONO_VIDEO_DETAIL", "high"))
+    # Text-only transcription models (gpt-transcribe): find each sentence's time in the audio
+    # with WhisperX forced alignment, on this computer. Off: times are estimated per piece.
+    alignment_enabled: bool = field(
+        default_factory=lambda: _env("DOMONO_ALIGNMENT", "1") not in ("0", "false", "off")
+    )
+    # The alignment model (360 MB) and sentence splitter data. Packaged builds ship them and set
+    # DOMONO_ALIGN_MODEL_DIR; otherwise they are downloaded here on first use.
+    align_model_dir_override: str | None = field(
+        default_factory=lambda: os.environ.get("DOMONO_ALIGN_MODEL_DIR")
+    )
     # Frame sampling runs per part of the video, several parts at a time.
     video_part_seconds: int = 600
     video_decode_concurrency: int = field(
@@ -107,6 +118,12 @@ class Settings:
         return (
             self.openrouter_api_key if self.cloud_provider == "openrouter" else self.openai_api_key
         )
+
+    @property
+    def align_model_dir(self) -> Path:
+        if self.align_model_dir_override:
+            return Path(self.align_model_dir_override)
+        return self.data_dir / "models"
 
     @property
     def recordings_dir(self) -> Path:

@@ -22,6 +22,7 @@ export interface Recording {
   status: Status
   progress: number
   error: string | null
+  fingerprint?: string | null
 }
 
 /** A job is running (all but the final statuses). Keep in sync with ACTIVE_STATUSES in backend/app/storage.py. */
@@ -63,8 +64,10 @@ export interface Transcript {
   provider: string
   created_at: string
   segments: Segment[]
-  /** Text-only STT model: times are where each ~30 s piece of audio starts. */
+  /** Text-only STT model without alignment: times are estimated within each piece of audio. */
   approximate_times?: boolean
+  /** Text-only STT model: the local aligner that timed each sentence (e.g. WhisperX). */
+  aligner?: string | null
 }
 
 export interface KeyEvent {
@@ -137,6 +140,7 @@ export interface UserSettings {
   report_model: string
   video_model: string
   video_analysis_enabled: boolean
+  alignment_enabled: boolean
 }
 
 export interface BackendSettings extends UserSettings {

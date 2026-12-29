@@ -27,7 +27,18 @@ export function mediaUrl(info: BackendInfo, path: string): string {
   return `${info.url}${path}?token=${encodeURIComponent(info.token)}`
 }
 
-/** Fetch a backend path with the session auth token. Throws with the backend's error detail. */
+/** A failed backend request: the HTTP status and the parsed `detail` of the error body. */
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly detail: unknown
+  ) {
+    super(message)
+  }
+}
+
+/** Fetch a backend path with the session auth token. Throws ApiError with the backend's detail. */
 export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
   const { url, token } = await backendInfo()
   const res = await fetch(`${url}${path}`, {
@@ -35,25 +46,53 @@ export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise
     headers: { 'Content-Type': 'application/json', 'X-Auth-Token': token, ...init.headers }
   })
   if (!res.ok) {
-    let detail = `${res.status} ${res.statusText}`
+    let message = `${res.status} ${res.statusText}`
+    let detail: unknown = undefined
     try {
-      const body = await res.json()
-      // FastAPI validation errors (422) are a list of {loc, msg}.
-      detail = Array.isArray(body.detail)
-        ? body.detail.map((d: { msg: string }) => d.msg.replace(/^Value error, /, '')).join('; ')
-        : (body.detail ?? detail)
+      detail = (await res.json()).detail
+      // FastAPI validation errors (422) are a list of {loc, msg}; structured errors carry a message.
+      if (Array.isArray(detail))
+        message = detail.map((d: { msg: string }) => d.msg.replace(/^Value error, /, '')).join('; ')
+      else if (typeof detail === 'string') message = detail
+      else if (detail && typeof (detail as { message?: unknown }).message === 'string')
+        message = (detail as { message: string }).message
     } catch {
       // non-JSON error body
     }
-    throw new Error(detail)
+    throw new ApiError(message, res.status, detail)
   }
   return (res.status === 204 ? undefined : await res.json()) as T
 }
 
 export const listRecordings = (): Promise<Recording[]> => apiFetch('/recordings')
 
-export const importRecording = (path: string): Promise<Recording> =>
-  apiFetch('/recordings', { method: 'POST', body: JSON.stringify({ path }) })
+/**
+ * Import a video. A file that was imported before is refused with DuplicateImport unless
+ * allowDuplicate is set.
+ */
+export async function importRecording(path: string, allowDuplicate = false): Promise<Recording> {
+  try {
+    return await apiFetch('/recordings', {
+      method: 'POST',
+      body: JSON.stringify({ path, allow_duplicate: allowDuplicate })
+    })
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 409) {
+      throw new DuplicateImport(path, (e.detail as { existing: Recording }).existing)
+    }
+    throw e
+  }
+}
+
+/** The file being imported is already in the app as `existing` (same content). */
+export class DuplicateImport extends Error {
+  constructor(
+    readonly path: string,
+    readonly existing: Recording
+  ) {
+    super(`Already imported as ${existing.original_name}`)
+  }
+}
 
 export const deleteRecording = (id: string): Promise<void> =>
   apiFetch(`/recordings/${id}`, { method: 'DELETE' })

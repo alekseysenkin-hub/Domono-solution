@@ -53,6 +53,7 @@ reviewed against the recording before it is used.
 | Still frames from the video | Only while **Video analysis** is on (the default): JPEGs of at most 768 px, about one frame every 5 s at most |
 | Transcript text, frame descriptions | Yes, to the report model |
 | Reports, edits, PDFs | No, they stay on the machine |
+| Timestamp alignment (WhisperX) | No: it runs on this computer, on the audio pieces already extracted |
 
 All requests use HTTPS. Turning **Video analysis** off in Settings means no frame ever leaves the
 machine, and reports have no video highlights. Sending frames goes beyond the original SOW
@@ -113,14 +114,43 @@ context.
    | --- | --- | --- | --- |
    | Segment timestamps | `whisper-1` (default) | 10-minute pieces (~2.4 MB, well under OpenAI's 25 MB limit) | Exact, per segment |
    | Diarized segments | `gpt-4o-transcribe-diarize` | 10-minute pieces | Exact, with speaker labels ("Speaker A") |
-   | Text only | `gpt-transcribe` | ~30 s pieces **cut at pauses** (an ffmpeg `silencedetect` pass), never longer than 45 s | Approximate: each piece is one line timed by where it starts |
+   | Text only | `gpt-transcribe` | Pieces **cut at pauses** (an ffmpeg `silencedetect` pass): 1–3 min with timestamp alignment on (the default), 15–45 s with it off | With alignment: exact, per sentence, found in the audio on this computer. Without: estimated within ~30 s |
 
-   Cutting at pauses keeps words from being split between two pieces. When there is no pause
-   within reach, the cut falls at 30 s.
+   Cutting at pauses keeps words from being split between two pieces, and no speech crosses a
+   cut. The longest pause in reach is used (pauses of 1.5 s or more count as equally good, and
+   then the one nearest the target length wins). When there is no pause within reach, the cut
+   falls at the target length (2 min, or 30 s).
 3. **Transcription:** pieces are sent in parallel, at most 4 requests at a time across the
    whole app. Each segment's time is shifted by its piece's start, so times refer to the whole
-   recording. The result is saved to `transcript.json`. For text-only models,
-   `approximate_times` is set and the Transcript tab shows a note.
+   recording. The result is saved to `transcript.json`.
+4. **Timestamp alignment (text-only models):** a text-only model returns one text per piece.
+   [WhisperX](https://github.com/m-bain/whisperX) forced alignment then finds where each sentence
+   of that text is spoken in the piece's audio, on this computer (nothing is sent):
+   - Each piece goes to `whisperx.align` as **one segment** spanning the whole piece. whisperx
+     only searches a segment's own start–end window, so per-sentence windows guessed from text
+     length would miss sentences spoken outside them; pause-cut pieces always contain their
+     text. whisperx splits the text into sentences (NLTK Punkt) and returns each one's start
+     and end.
+   - Pauses of 2 s or more are cut out of the audio first (keeping 0.3 s next to speech), and
+     the times are mapped back. The model's cost grows with the audio it gets, and body-worn
+     camera recordings are mostly not speech.
+   - The wav2vec2 model (torchaudio `WAV2VEC2_ASR_BASE_960H`, 360 MB, English) runs on the CPU
+     in 20-second windows with 1 s of context on each side. Its self-attention cost grows with
+     the square of the input length, so a 2-minute input in one pass was 3 times slower and
+     needed 3.4 GB of memory.
+   - Each piece is aligned as soon as its text arrives, one piece at a time, while the others
+     are still being transcribed.
+   - Sentences "aligned" at more than 35 characters/s with a very low score were not found in
+     the audio (text the speech model invented, or speech drowned out by noise). They are kept,
+     and the log reports them.
+   - If alignment fails for a piece (or is off), that piece's times are estimated: the piece's
+     span is shared out over its sentences by text length. `approximate_times` is then set, and
+     the Transcript tab shows a note.
+
+   Measured on the dev machine (14 cores) with a 10-minute test recording containing about 4.5
+   minutes of speech: alignment took 37 s, and the sentences of the 10 repeated tellings got the
+   same offsets within each telling to about 0.02 s. Expect roughly 5 to 15 minutes per hour of
+   speech, depending on the processor.
 
 ### 3. Video: key highlights
 
@@ -222,6 +252,7 @@ The report sections are:
 | Video with **no audio track** | Accepted if Video analysis is on: there is no transcription step, the transcript is empty ("This recording has no audio track"), and the report is drafted from the video highlights. With Video analysis off, it is rejected with a hint to turn it on. |
 | Audio-only file (no video track) | Accepted. No frames are sampled, the report has no highlights, and the Video tab says there is no video track. |
 | Neither audio nor video | Rejected. |
+| The same file **imported again** (any name or folder) | Not imported. A notice names the existing recording, with **Open existing**, **Import again** (a second, fully processed copy; the first is kept) and **Skip**. Files are matched by size plus a SHA-256 of 4 MiB at the start, middle and end, so the check takes a moment even for a 4-hour file. Recordings imported before this check are matched by their stored copy. |
 | Recording deleted while it is being copied | The copy stops, and the partial file and folder are removed. |
 | Copy fails (disk full, drive unplugged) | The recording is marked **Failed** with "Copy failed: …". It must be deleted and imported again; Retry refuses a recording whose video wasn't copied completely. |
 
@@ -235,10 +266,12 @@ The report sections are:
 | Rate limit or quota | "OpenAI rate limit or quota exceeded: …" |
 | One piece fails | The other pieces are cancelled and the recording fails with that error. Nothing is saved, so a Retry transcribes again. |
 | Silence / no speech | An empty transcript. If there are no highlights either, the report says no speech was detected and the LLM is **not** called. |
-| Very long recording (up to 4 h) | 24 pieces of 10 min (or ~480 pieces of ~30 s for text-only models), transcribed 4 at a time. |
-| No pause within 45 s (text-only models) | The piece is cut at 30 s. |
+| Very long recording (up to 4 h) | 24 pieces of 10 min (or ~120 pieces of 1–3 min for text-only models with alignment; ~480 of ~30 s without), transcribed 4 at a time. |
+| No pause in reach (text-only models) | The piece is cut at the target length (2 min, or 30 s without alignment). |
+| Alignment model missing or fails to load (for example, offline in a dev run) | Times are estimated as without alignment; loading is tried again after 5 minutes. A failed alignment never fails the recording. |
+| Text-only model invents text in a silent piece | Alignment squeezes it into the piece at an impossible speaking rate with a near-zero score; the log reports it. |
 | Recording just over a multiple of 10 min (e.g. 600.02 s) | A last piece shorter than 30 s is added to the previous one. A piece of a few milliseconds would be rejected by OpenAI (minimum 0.1 s), and Whisper tends to invent text for very short audio. Text-only models never get a last piece shorter than 15 s. |
-| Model without timestamps | Times are approximate (within ~30 s), and the Transcript tab says so. |
+| Model without timestamps | With alignment: exact per sentence. Without it (or where it failed): approximate (within ~30 s), and the Transcript tab says so. |
 
 ### Video analysis
 
@@ -335,11 +368,12 @@ and the UI can never read it back.
 | Report model | `gpt-5.4-mini` | `gpt-5.4-mini`, `gpt-6-luna`, `gpt-6-sol` |
 | Video analysis model | `gpt-6-luna` | `gpt-6-luna`, `gpt-6-sol`, `gpt-5.4-mini` |
 | Video analysis | On | On / off |
+| Timestamp alignment (WhisperX, local) | On | On / off; used only with text-only transcription models |
 
 > **Model deprecation:** OpenAI shuts down `whisper-1`, `gpt-4o-transcribe`,
 > `gpt-4o-mini-transcribe` and `gpt-4o-transcribe-diarize` on **2027-02-26**. Its recommended
-> `gpt-transcribe` returns no timestamps, so with it the transcript times are approximate (see
-> [Audio](#2-audio-transcription)).
+> `gpt-transcribe` returns no timestamps; with timestamp alignment on, the app finds each
+> sentence's time in the audio itself (see [Audio](#2-audio-transcription)).
 
 The **OpenRouter usage** tab in Settings shows what the saved OpenRouter key has spent:
 - today, this week, this month and all time (USD; periods in UTC)
@@ -376,6 +410,8 @@ Environment variables set the defaults. Values saved in Settings take precedence
 | `DOMONO_TRANSCRIPTION_MODEL`, `DOMONO_REPORT_MODEL`, `DOMONO_VIDEO_MODEL` | Default models |
 | `DOMONO_VIDEO_ANALYSIS` | `0` turns video analysis off by default |
 | `DOMONO_VIDEO_DETAIL` | Image `detail` sent to the vision model (default `high`) |
+| `DOMONO_ALIGNMENT` | `0` turns timestamp alignment off by default |
+| `DOMONO_ALIGN_MODEL_DIR` | Folder with the alignment model and NLTK data. Packaged builds set it to the bundled `resources/models`; otherwise `<data dir>/models`, downloaded on first use (360 MB) |
 
 ## Development
 
@@ -385,7 +421,7 @@ on `PATH`.
 ```bash
 # Backend
 cd backend
-uv sync                 # creates backend/.venv, which the Electron dev build runs
+uv sync                 # creates backend/.venv (with CPU-only torch), which the Electron dev build runs
 uv run pytest           # tests; `-m live` runs the opt-in tests against the real OpenAI API
 uv run ruff check . && uv run ruff format .
 
@@ -418,7 +454,10 @@ scripts/build-win.sh            # or: cd frontend && npm run build:win
 - **What the script bundles:**
   - the Windows embeddable Python 3.12 with `win_amd64` wheels, instead of a frozen executable
   - ffmpeg 7.1.1 (gyan.dev "essentials" build, GPL)
-  - the Electron app, packaged as NSIS by electron-builder
+  - the WhisperX alignment model (360 MB) and NLTK's English sentence-splitter data, in
+    `resources/models`, so the installed app never downloads them
+  - torch (CPU build) for the alignment, without its `.lib` files and C++ headers (~0.9 GB that
+    only matter for compiling extensions): the Python folder is ~880 MB, most of it torch, packaged as NSIS by electron-builder
 - **Requirements:** Wine with 32-bit support, used for the NSIS uninstaller step:
   `sudo dpkg --add-architecture i386 && sudo apt install wine32:i386`.
 - **Downloads** are pinned by SHA-256 and cached in `build/cache`.
@@ -432,9 +471,10 @@ backend/                 Python FastAPI backend
   app/api.py             HTTP routes
   app/pipeline.py        the processing job: audio ‖ frames → transcript → highlights → report
   app/media.py           ffmpeg: probe, audio extraction, pause cutting, frame sampling
+  app/alignment.py       shortening audio for alignment and mapping times back (no torch)
   app/video.py           batching, highlight selection (provider-agnostic)
   app/report.py          windowing, merge, report model and edits (provider-agnostic)
-  app/ai/                provider interfaces; OpenAI (also used for OpenRouter) and offline fake implementations; prompts
+  app/ai/                provider interfaces; OpenAI (also used for OpenRouter), WhisperX alignment and offline fake implementations; prompts
   scripts/               frame sampling experiment
   tests/
 frontend/                Electron + React (electron-vite)

@@ -1,7 +1,11 @@
 """AI providers. Everything outside this package depends only on `interfaces`."""
 
+import logging
+
 from ..config import Settings
-from .interfaces import AIError, ReportGenerator, Transcriber, VideoAnalyzer
+from .interfaces import AIError, Aligner, ReportGenerator, Transcriber, VideoAnalyzer
+
+log = logging.getLogger(__name__)
 
 SERVICE_NAMES = {"openai": "OpenAI", "openrouter": "OpenRouter"}
 
@@ -55,3 +59,24 @@ def make_video_analyzer(settings: Settings) -> VideoAnalyzer:
     return OpenAIVideoAnalyzer(
         model=settings.video_model, detail=settings.video_detail, **_connection(settings)
     )
+
+
+_aligners: dict[str, Aligner] = {}
+
+
+def make_aligner(settings: Settings) -> Aligner | None:
+    """The local aligner for text-only transcripts, or None if it is off or not installed.
+
+    One per model directory for the whole process: its model is loaded once and reused.
+    """
+    if not settings.alignment_enabled:
+        return None
+    from . import whisperx_impl
+
+    if not whisperx_impl.available():
+        log.warning("whisperx is not installed: text-only transcripts get estimated times")
+        return None
+    key = str(settings.align_model_dir)
+    if key not in _aligners:
+        _aligners[key] = whisperx_impl.WhisperXAligner(settings.align_model_dir)
+    return _aligners[key]

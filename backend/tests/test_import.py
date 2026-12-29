@@ -92,3 +92,59 @@ def test_restart_marks_interrupted_import_failed(tmp_path, video_with_audio):
         rec = c.get(f"/recordings/{rec_id}").json()
     assert rec["status"] == "failed"
     assert "Interrupted" in rec["error"]
+
+
+def test_reimporting_the_same_file_is_refused_unless_allowed(client: TestClient, video_with_audio):
+    first = client.post("/recordings", json={"path": str(video_with_audio)}).json()
+    wait_for_status(client, first["id"], "ready")
+
+    r = client.post("/recordings", json={"path": str(video_with_audio)})
+    assert r.status_code == 409
+    detail = r.json()["detail"]
+    assert detail["existing"]["id"] == first["id"]
+    assert detail["existing"]["status"] == "ready"
+    assert "already imported" in detail["message"]
+    assert len(client.get("/recordings").json()) == 1
+
+    r = client.post("/recordings", json={"path": str(video_with_audio), "allow_duplicate": True})
+    assert r.status_code == 201
+    assert r.json()["id"] != first["id"]
+    wait_for_status(client, r.json()["id"], "ready")
+
+
+def test_fingerprint_changes_with_content(video_with_audio, tmp_path):
+    data = bytearray(video_with_audio.read_bytes())
+    data[len(data) // 2] ^= 0xFF
+    other = tmp_path / "other.mp4"
+    other.write_bytes(data)
+    assert importer.fingerprint(other, len(data)) != importer.fingerprint(
+        video_with_audio, len(data)
+    )
+
+
+def test_fingerprint_samples_large_files(tmp_path, monkeypatch):
+    monkeypatch.setattr(importer, "SAMPLE", 4)
+    f = tmp_path / "big.bin"
+    f.write_bytes(b"A" * 100)
+    base = importer.fingerprint(f, 100)
+    f.write_bytes(b"A" * 20 + b"B" + b"A" * 79)  # outside every sample: not seen
+    assert importer.fingerprint(f, 100) == base
+    f.write_bytes(b"A" * 49 + b"B" + b"A" * 50)  # inside the middle sample
+    assert importer.fingerprint(f, 100) != base
+
+
+def test_recordings_from_before_fingerprints_are_matched_by_their_copy(tmp_path, video_with_audio):
+    data = tmp_path / "data"
+    with make_client(data) as c:
+        rec_id = c.post("/recordings", json={"path": str(video_with_audio)}).json()["id"]
+        wait_for_status(c, rec_id, "ready")
+    meta_path = data / "recordings" / rec_id / "meta.json"
+    meta = json.loads(meta_path.read_text())
+    del meta["fingerprint"]
+    meta_path.write_text(json.dumps(meta))
+
+    with make_client(data) as c:
+        r = c.post("/recordings", json={"path": str(video_with_audio)})
+        assert r.status_code == 409
+        assert r.json()["detail"]["existing"]["id"] == rec_id
+    assert json.loads(meta_path.read_text())["fingerprint"]

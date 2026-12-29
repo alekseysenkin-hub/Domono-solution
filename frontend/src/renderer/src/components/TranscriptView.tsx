@@ -16,11 +16,21 @@ export default function TranscriptView({
           again to get the real transcript.
         </div>
       )}
-      {transcript.approximate_times && (
+      {transcript.approximate_times ? (
         <p className="muted hint">
-          The transcription model returns no timestamps, so times are approximate (each line starts
-          within about 30 seconds of its time).
+          The transcription model returns no timestamps, so{' '}
+          {transcript.aligner ? 'some times' : 'times'} are estimates (within about 30 seconds).
+          {transcript.aligner
+            ? ' The others were found in the audio on this computer.'
+            : ' Turn on timestamp alignment in Settings for exact times.'}
         </p>
+      ) : (
+        transcript.aligner && (
+          <p className="muted hint">
+            Times were found in the audio on this computer (the transcription model returns text
+            only).
+          </p>
+        )
       )}
       {transcript.segments.length === 0 ? (
         <p className="muted">

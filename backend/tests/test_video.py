@@ -136,11 +136,16 @@ def test_plan_parts_folds_short_tail():
 
 
 def test_pause_cuts_prefer_pauses_and_cap_length():
-    assert media.pause_cuts([], 100, 30, 45) == [30, 60]
-    assert media.pause_cuts([(20, 21), (29, 30), (70, 71)], 100, 30, 45) == [29.5, 70.5]
-    assert media.pause_cuts([(1, 2)], 40, 30, 45) == []
+    sizes = media.PieceSizes(target=30, min=15, max=45)
+    assert media.pause_cuts([], 100, sizes) == [30, 60]
+    assert media.pause_cuts([(20, 21), (29, 30), (70, 71)], 100, sizes) == [29.5, 70.5]
+    assert media.pause_cuts([(1, 2)], 40, sizes) == []
     # A pause 1 s before the end is not used: the last piece would be a sliver.
-    assert media.pause_cuts([(44.5, 45.5)], 46, 30, 45) == [30]
+    assert media.pause_cuts([(44.5, 45.5)], 46, sizes) == [30]
+    # The longer pause wins over the one nearer the target (a breath vs a gap between people
+    # talking); pauses of 1.5 s or more are equally good, and then the nearer one wins.
+    assert media.pause_cuts([(17, 17.4), (25, 27), (33, 33.3)], 60, sizes) == [26]
+    assert media.pause_cuts([(17, 20), (28, 30), (33, 33.3)], 60, sizes) == [29]
 
 
 def test_chunk_cuts_fold_a_short_tail():
@@ -418,6 +423,7 @@ def test_settings_are_saved_and_reloaded(tmp_path):
             "report_model": "gpt-6-sol",
             "video_model": "my-custom:model-1",
             "video_analysis_enabled": False,
+            "alignment_enabled": False,
         }
         assert c.put("/settings", json=body).status_code == 200
         bad = {**body, "video_model": "bad model id"}

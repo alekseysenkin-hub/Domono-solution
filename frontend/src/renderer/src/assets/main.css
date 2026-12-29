@@ -316,6 +316,28 @@ code {
   margin: 0 0 16px;
 }
 
+.alert--duplicates {
+  margin: 16px 0 0;
+}
+
+.duplicate {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 16px;
+}
+
+.duplicate + .duplicate {
+  margin-top: 6px;
+}
+
+.duplicate__actions {
+  display: flex;
+  gap: 12px;
+  white-space: nowrap;
+}
+
 .alert--ok {
   background: var(--ok-50);
   border-color: #bfe2cc;

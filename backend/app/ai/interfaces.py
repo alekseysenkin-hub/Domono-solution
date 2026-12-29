@@ -1,4 +1,4 @@
-"""Provider-agnostic contracts for speech-to-text, report generation and video analysis.
+"""Provider-agnostic contracts for speech-to-text, alignment, report generation and video analysis.
 
 Implementations live in sibling modules; no provider SDK type may cross this boundary.
 """
@@ -26,8 +26,11 @@ class Transcript(BaseModel):
     provider: str
     created_at: str
     segments: list[Segment]
-    # Text-only STT model: each segment is a ~30 s piece of audio, timed by where it starts.
+    # Text-only STT model without (successful) alignment: segments are timed by where their
+    # audio piece starts, spread over the piece by text length.
     approximate_times: bool = False
+    # The local aligner that timed a text-only transcript, e.g. "whisperx/wav2vec2-base-960h".
+    aligner: str | None = None
 
 
 class Transcriber(Protocol):
@@ -44,6 +47,28 @@ class Transcriber(Protocol):
         Without timestamps: one segment for the whole file, with start=end=0.
         """
         ...
+
+
+class Aligner(Protocol):
+    """Finds where the words of a known text are spoken in an audio file (forced alignment).
+
+    Runs locally; used for text-only transcription models, whose text has no timestamps.
+    """
+
+    name: str  # recorded in transcript.json
+
+    def align(self, audio: Path, text: str, pauses: list[tuple[float, float]]) -> list[Segment]:
+        """Split text into sentences timed against the audio (times relative to the file).
+
+        pauses: stretches of the file without speech (seconds), which may be skipped. Blocking
+        and CPU-heavy: call it from a worker thread. Raises AlignmentError if the text could not
+        be aligned.
+        """
+        ...
+
+
+class AlignmentError(Exception):
+    """Alignment failed for one piece; the pipeline then falls back to estimated times."""
 
 
 # --- Report generation -------------------------------------------------------------------

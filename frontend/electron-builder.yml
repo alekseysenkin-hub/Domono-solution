@@ -21,6 +21,8 @@ win:
       to: backend
     - from: ../build/win/ffmpeg
       to: ffmpeg
+    - from: ../build/win/models
+      to: models
 nsis:
   artifactName: ${name}-${version}-setup.${ext}
   shortcutName: ${productName}

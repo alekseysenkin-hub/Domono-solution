@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useState } from 'react'
-import { deleteRecording, importRecording, listRecordings, processRecording } from '../api'
+import {
+  deleteRecording,
+  DuplicateImport,
+  importRecording,
+  listRecordings,
+  processRecording
+} from '../api'
 import { formatBytes, formatDate, formatDuration } from '../format'
 import { ACTIVE, HAS_TRANSCRIPT, STATUS_LABEL, type Recording } from '../types'
 
@@ -10,6 +16,8 @@ interface Props {
 export default function Recordings({ onOpen }: Props): React.JSX.Element {
   const [recordings, setRecordings] = useState<Recording[]>([])
   const [errors, setErrors] = useState<string[]>([])
+  // Files refused because they were imported before; the user opens the old one or imports again.
+  const [duplicates, setDuplicates] = useState<DuplicateImport[]>([])
   const [dragOver, setDragOver] = useState(false)
 
   const refresh = useCallback(async () => {
@@ -38,14 +46,30 @@ export default function Recordings({ onOpen }: Props): React.JSX.Element {
 
   const importPaths = async (paths: string[]): Promise<void> => {
     const failures: string[] = []
+    const found: DuplicateImport[] = []
     for (const path of paths) {
       try {
         await importRecording(path)
       } catch (e) {
-        failures.push(`${path.split(/[\\/]/).pop()}: ${(e as Error).message}`)
+        if (e instanceof DuplicateImport) found.push(e)
+        else failures.push(`${fileName(path)}: ${(e as Error).message}`)
       }
     }
     setErrors(failures)
+    setDuplicates(found)
+    refresh()
+  }
+
+  const dropDuplicate = (dup: DuplicateImport): void =>
+    setDuplicates((list) => list.filter((d) => d !== dup))
+
+  const importAgain = async (dup: DuplicateImport): Promise<void> => {
+    dropDuplicate(dup)
+    try {
+      await importRecording(dup.path, true)
+    } catch (e) {
+      setErrors((list) => [...list, `${fileName(dup.path)}: ${(e as Error).message}`])
+    }
     refresh()
   }
 
@@ -121,6 +145,40 @@ export default function Recordings({ onOpen }: Props): React.JSX.Element {
         </div>
       )}
 
+      {duplicates.length > 0 && (
+        <div className="alert alert--warn alert--duplicates" role="status">
+          {duplicates.map((dup) => {
+            const rec = recordings.find((r) => r.id === dup.existing.id) ?? dup.existing
+            return (
+              <div key={dup.path} className="duplicate">
+                <span>
+                  <strong>{fileName(dup.path)}</strong> was already imported
+                  {rec.original_name !== fileName(dup.path) && <> as {rec.original_name}</>} on{' '}
+                  {formatDate(rec.imported_at)} ({STATUS_LABEL[rec.status].toLowerCase()}).
+                </span>
+                <span className="duplicate__actions">
+                  {HAS_TRANSCRIPT.includes(rec.status) && (
+                    <button className="btn btn--link" onClick={() => onOpen(rec.id)}>
+                      Open existing
+                    </button>
+                  )}
+                  <button
+                    className="btn btn--link"
+                    title="Copy and process the file again; the existing recording is kept"
+                    onClick={() => importAgain(dup)}
+                  >
+                    Import again
+                  </button>
+                  <button className="btn btn--link" onClick={() => dropDuplicate(dup)}>
+                    Skip
+                  </button>
+                </span>
+              </div>
+            )
+          })}
+        </div>
+      )}
+
       <h2 className="section-title">
         Recordings
         {recordings.length > 0 && <span className="count">{recordings.length}</span>}
@@ -184,3 +242,5 @@ export default function Recordings({ onOpen }: Props): React.JSX.Element {
     </section>
   )
 }
+
+const fileName = (path: string): string => path.split(/[\\/]/).pop() ?? path
